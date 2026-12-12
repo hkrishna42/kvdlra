@@ -1,0 +1,401 @@
+% Gate-1 negative-result note (arXiv / workshop length).
+% Every number carries a `% source:` comment. Sources marked `(pending make <target>)` are
+% values whose table file was not yet rendered when this was drafted; they come from the
+% committed records and must be re-checked against the file once the target lands.
+% `make pending` lists them.
+\documentclass[10pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage{hyperref}
+\usepackage{url}
+\setlength{\emergencystretch}{2em}
+\hypersetup{colorlinks=true, linkcolor=blue!45!black, citecolor=blue!45!black,
+  urlcolor=blue!45!black}
+
+\newcommand{\undecided}{\textsc{undecided}}
+
+\title{A Low-Rank Gist Did Not Earn Its Bytes:\\
+  A Byte-Matched Null Result for a Streaming Hybrid KV Cache}
+\author{Harikrishnan Girikumar}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Hybrid KV caches keep some tokens exactly and summarize the rest in a low-rank basis. We
+asked whether the summary earns its bytes. In a pre-registered test at a 16K-token context
+on Llama-3.1-8B and Qwen2.5-7B, we compared a rank-64 gist, tracked by block incremental SVD
+and paired with a 256-token exact tier, against a cache that spends the same stored bits on
+exact tokens alone.
+% source: prereg/gate1_tracker_swap_v2.md:340-341,405-406 (rank 64, tier 256, 16K, two models)
+The gist cache retrieved less in all six needle-retrieval cells ($n=24$ prompts each;
+Holm-significant in two Llama cells) and had higher PG-19 perplexity in both models, by
+0.053 and 0.019 bits per token.
+% source: docs/paper/tables/gate1.md:18-19,48-49 (cells, marks); gate1.md:34,64 (+0.0533, +0.0190)
+Freezing its basis after 4,096 tokens moved perplexity by 0.002 and 0.014 bits per token.
+% source: docs/paper/tables/gate1.md:35,65 (-0.0023, -0.0137); prereg/gate1_tracker_swap_v2.md:342 (4096)
+The pre-registered rule returned \undecided. Two methodology lessons follow: a haystack of
+ten cycled sentences made the gist cache look at ceiling, and without a guard the basis lost
+orthonormality without raising an error.
+\end{abstract}
+
+\section{Introduction}
+
+A transformer's key--value (KV) cache grows with its context. Eviction caches keep some
+tokens exactly and drop the rest
+\citep{zhang2023h2o,li2024snapkv,liu2023scissorhands,cai2024pyramidkv,devoto2025expected,xiao2024streamingllm,nvidia2024kvpress};
+quantizers keep every token at fewer bits \citep{liu2024kivi,hooper2024kvquant}; low-rank
+caches project keys and values onto a basis fixed offline or once per prompt
+\citep{chang2025palu,saxena2024eigen,zhang2024lorc,lin2025matryoshkakv,sun2024shadowkv,chang2025xkv}.
+Hybrid caches keep some tokens exactly and summarize the rest. OjaKV keeps the first and most
+recent tokens at full rank and projects the others onto a basis updated by Oja's rule
+\citep{zhu2025ojakv}; LESS adds a constant-size state to an eviction cache
+\citep{dong2024less}; LoLA splits past tokens among a sliding window, a sparse cache and a
+linear-attention state \citep{mcdermott2025lola}.
+
+A hybrid must show that its summary earns its bytes. The right control is not the cache
+without the summary, which stores less, but a cache that spends the summary's bytes on more
+exact tokens. Without this match any informative summary looks useful; our own earlier
+attribution experiment lacked it and credited the summary.
+
+We pre-registered such a test, Gate~1, for a hybrid cache whose rank-64 gist is tracked by
+block incremental SVD \citep{brand2006fast} (Section~\ref{sec:setup}), and ran it at 16K
+tokens on two model families. Its four findings are narrow.
+% source: prereg/gate1_tracker_swap_v2.md:51-61 (rank 64, 16K, two families)
+\begin{description}\setlength{\itemsep}{0pt}
+\item[F1. The exact tier carried retrieval.] At matched stored bits, a cache of exact tokens
+  only retrieved at least as well as the gist cache on every task, and freezing the gist's
+  basis changed no retrieval cell significantly. A random basis retrieved nothing, so the
+  basis must still come from the data.
+\item[F2. The gist was worse than the same bytes spent on exact tokens.] It retrieved less in
+  all six operative cells, Holm-significantly in two on Llama, and had higher perplexity in
+  both families.
+\item[F3. Cycled filler made the gist cache look at ceiling.] With a haystack of ten cycled
+  sentences the cache scored 12/12 on three tasks; with real sentences, 3/12, 1/12 and 0/12.
+  No byte-matched exact-token arm ran on cycled filler.
+  % source: docs/paper/tables/filler_realism.md (make filler)
+\item[F4. The basis lost orthonormality silently.] On Qwen at rank 256, re-orthonormalizing
+  the basis removed 98.4\% of a 10.94 bits-per-token perplexity increase over full KV;
+  nothing had raised an error.
+  % source: docs/paper/tables/ppl_hygiene_table4_qwen_r256.md (+10.9414; make table4)
+  % source: docs/paper/tables/ppl_hygiene_table4_qwen_r256_vs_tol.md (+10.7708; 10.7708/10.9414 = 0.984; make table4)
+\end{description}
+Under its pre-registered rule the test returned \undecided{} (Section~\ref{sec:results}). Its
+substance is a null for the gist at matched bytes.
+
+\section{Setup}\label{sec:setup}
+
+\paragraph{The cache.} In each layer, keys and values form two streams. Each holds four
+attention sinks \citep{xiao2024streamingllm}, a ring of the 32 newest tokens, an exact tier of
+up to $h$ tokens, and a rank-$r$ gist: a basis $U\in\mathbb{R}^{d\times r}$ plus coordinates
+for every other token. Tokens leave the ring in blocks of 16; each block updates $U$ by block
+incremental SVD \citep{brand2006fast,baker2012lowrank}, and the tier keeps the tokens with
+the largest residual against $U$ (``low-rank surprise''). A warm-up seed scores the first
+prefill chunk against bases built only from earlier sub-blocks, so early outliers can enter
+the tier. Attention reconstructs gist tokens from $U$. The reference uses $r=64$ and
+$h=256$, with the gist stored in fp32.
+% source: configs/arms/isvd_r64_h256_seed.yaml (rank 64, hh_budget 256, n_sink 4, recent_window 32, absorb_block 16, seed_hh_warmup true)
+A guard re-orthonormalizes $U$ whenever $\lVert U^\top U-I\rVert_F>10^{-3}$ and records an
+error if the defect still exceeds $10^{-1}$ (Section~\ref{sec:orth}); a singular-value floor
+was off.
+% source: prereg/gate1_tracker_swap_v2.md:351-352 (orth_fix_tol 1e-3, orth_abort_tol 1e-1, min_sv_frac 0.0)
+We claim no approximation bound; the applicable kind would be a Frequent-Directions-type
+bound \citep{ghashami2016frequent}.
+
+\paragraph{Arms.} Each control removes one mechanism from the reference; all eight arms see
+identical inputs.
+% source: prereg/gate1_tracker_swap_v2.md:337-353 (eight arms, one mechanism removed each)
+\begin{itemize}\setlength{\itemsep}{0pt}
+\item \emph{Full KV}: the uncompressed ceiling.
+\item \emph{r64 gist}: the reference.
+\item \emph{No-gist}: rank~1, with an exact tier of $H=2{,}423$ (Llama) or $4{,}460$ (Qwen)
+  tokens that takes the gist's bytes; same sinks, ring and seed. Against a rank-1 basis the
+  residual ranks tokens roughly by norm, so this arm is an eviction cache.
+  % source: prereg/gate1_tracker_swap_v2.md:341,364-374 (rank 1, coord_budget 1, H 2423 / 4460)
+\item \emph{Frozen basis}: $U$ learned on the first 4,096 tokens (25\% of the context), then
+  fixed, like the one-shot bases of ShadowKV and xKV \citep{sun2024shadowkv,chang2025xkv}.
+  % source: prereg/gate1_tracker_swap_v2.md:342,355-361 (freeze_after 4096; 25 %)
+\item \emph{Random basis}: a fixed Haar-random $U$ per layer and stream.
+\item \emph{FD}: Frequent Directions shrinkage \citep{liberty2013simple,ghashami2016frequent}
+  at sketch size $\ell=r=64$, which matches bytes and weakens FD by design.
+  % source: prereg/gate1_tracker_swap_v2.md:343,380-385 (l = r = 64)
+\item \emph{Oja}: Oja's rule \citep{oja1982simplified} with one schedule ($\eta_0=5.0$,
+  decay $0.3$) tuned on a 1B model. It is not OjaKV.
+  % source: prereg/gate1_tracker_swap_v2.md:345,386-396 (eta0 5.0, decay 0.3, tuned on the 1B dumps)
+\item \emph{bf16 gist}: the reference with a bf16 gist, read under a separate
+  non-inferiority pre-registration (Section~\ref{sec:limits}).
+\end{itemize}
+
+\paragraph{Models, tasks and samples.} Llama-3.1-8B-Instruct \citep{grattafiori2024llama3}
+and Qwen2.5-7B-Instruct \citep{qwen2025qwen25} ran in bf16, with KV streams 1,024 and 512
+channels wide.
+% source: prereg/gate1_tracker_swap_v2.md:366-370,405-406 (1024 / 512 channels; bf16)
+An in-house generator plants needles in real documents (PG-19 \citep{rae2019compressive},
+arXiv, Wikipedia, essays) using RULER's templates \citep{hsieh2024ruler}, for four tasks:
+single needle, multi-key, multi-value and variable tracking (vt). Each (arm, task) cell holds
+24 prompts (2 haystacks $\times$ 3 depths $\times$ 4 code families, one seed), identical
+across arms and paired by a digest of their token ids. Prompts share haystacks, so treating
+each as an independent unit is optimistic.
+% source: configs/tasks/ruler_v2_16k_g1.yaml (24 trials, design 2 x 3 x 4, seeds [0], 16384); prereg/gate1_tracker_swap_v2.md:435-441 (pairing)
+Perplexity uses 32 non-overlapping PG-19 validation windows, each a 16K context followed by a
+scored 2,048-token continuation.
+% source: configs/tasks/ppl_16k_pg19val.yaml (32 windows, 2048 tokens, ctx 16384)
+The vt task left every test family before launch, when full KV fell below the
+pre-registered 0.9 ceiling on a pre-flight run, a generator fault; we report it
+descriptively.
+% source: prereg/gate1_tracker_swap_v2.md:713-718,1558-1589 (ceiling rule 0.9; A1b.4 vt exclusion)
+
+\paragraph{Byte accounting.} Arms are billed on their stored bits at rest at $t=16{,}384$,
+with the gist in fp32. On Llama the reference bills 80,717,568 bits per layer and the
+no-gist arm $1{,}245{,}376+32{,}800H$; on Qwen the figures are 73,836,288 and
+$622{,}784+16{,}416H$. The chosen $H$ match both to a ratio of 1.00003, so both arms store
+0.150 (Llama) and 0.275 (Qwen) of full bf16 KV.
+% source: prereg/gate1_tracker_swap_v2.md:364-372 (bits/layer, formulas, H, 1.00003x)
+% source: arithmetic on the same lines: 80,717,568 / (2*1024*16384*16) = 0.150; 73,836,288 / (2*512*16384*16) = 0.275
+A unit test pins the match, and the run would have been refused had the measured ratio left
+$1\pm0.05$. It was not refused.
+% source: tests/test_gate1_arms.py::test_the_nogist_arms_are_byte_matched_to_isvd_r64_at_16k; prereg/gate1_tracker_swap_v2.md:590-597 (1 +/- 0.05); docs/paper/tables/gate1.md:88 (verdict is not REFUSED)
+
+\paragraph{Tests and rule.} Retrieval contrasts use exact McNemar tests
+\citep{mcnemar1947note} on paired prompts, with Wilson intervals \citep{wilson1927probable};
+perplexity contrasts use paired $t$-tests, 95\% paired bootstrap intervals, and two
+one-sided tests (TOST) for equivalence \citep{schuirmann1987comparison} at $\pm0.02$ bits per
+token. Holm's step-down procedure ($\alpha=0.05$) corrects within three families: primary
+retrieval (the reference against frozen and no-gist; $m=12$), secondary retrieval (against
+FD, Oja and random; $m=18$) and primary perplexity ($m=4$).
+% source: docs/paper/tables/gate1.md:6,8 (m = 12 / 18 / 4; TOST +/-0.02); prereg/gate1_tracker_swap_v2.md:458-473
+A model family is \emph{separated} if the reference beats both frozen and no-gist, each on
+some retrieval task or on perplexity, at Holm $p<0.05$ (a perplexity win must also fail its
+TOST). Branch A/B (``the tracked gist does work'') needs both families separated. Branch C
+(``the tracker is interchangeable'') needs no Holm-significant retrieval separation from FD
+or frozen, and all four FD and frozen TOSTs to pass. Otherwise the verdict is \undecided.
+Branch C ignores no-gist, an asymmetry inherited from the plan that we did not remove after
+seeing data.
+% source: prereg/gate1_tracker_swap_v2.md:512-549 (rules 1-4 and the named asymmetry)
+
+\section{Results}\label{sec:results}
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Gate~1 at a 16K context, regenerated by \texttt{make gate1}. (a)~Retrieval hits out
+of 24 paired prompts per cell. \ddag: Holm-significant ($m=12$) in favour of the control over
+the r64 gist. \dag: Holm-significant ($m=18$) in favour of the r64 gist. vt, in parentheses,
+is outside every test family. (b)~Perplexity on 32 PG-19 validation windows, in bits per
+token. $\Delta$ is the r64 gist minus the row's arm, with a 95\% paired bootstrap interval;
+$\Delta>0$ means the row's arm is better. \ddag\ and $^{*}$ mark a Holm-significant primary
+member ($m=4$) favouring the control and the r64 gist. TOST at $\pm0.02$ bits per token;
+n.d.\ = not decidable.}
+\label{tab:gate1}
+% source: docs/paper/tables/gate1.md:5-8 (cell format, Holm families, delta sign, TOST)
+
+\medskip
+\textit{(a) Retrieval}\par\smallskip
+\begin{tabular}{lcccccccc}
+\toprule
+ & \multicolumn{4}{c}{Llama-3.1-8B} & \multicolumn{4}{c}{Qwen2.5-7B}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}
+arm & single & multi-key & multi-value & (vt) & single & multi-key & multi-value & (vt)\\
+\midrule
+full KV        & 24 & 24 & 23 & (17) & 23 & 24 & 12 & (16)\\ % source: docs/paper/tables/gate1.md:17,47
+r64 gist       & 19 & 10 & 6  & (10) & 20 & 19 & 5  & (7)\\  % source: docs/paper/tables/gate1.md:18,48
+no-gist        & 24 & 22\ddag & 21\ddag & (20) & 23 & 24 & 10 & (13)\\ % source: docs/paper/tables/gate1.md:19,49
+frozen basis   & 13 & 12 & 6  & (9)  & 18 & 16 & 4  & (6)\\  % source: docs/paper/tables/gate1.md:20,50
+FD, $\ell=r$   & 18 & 9  & 6  & (12) & 15 & 9\dag & 2 & (3)\\ % source: docs/paper/tables/gate1.md:21,51,93 (Qwen multi-key Holm p 0.027)
+Oja, tuned     & 17 & 11 & 6  & (13) & 10 & 7  & 2  & (7)\\  % source: docs/paper/tables/gate1.md:23,53
+random basis   & 0  & 0  & 0  & (0)  & 0  & 0  & 0  & (0)\\  % source: docs/paper/tables/gate1.md:24,54
+\bottomrule
+\end{tabular}
+
+\bigskip
+\textit{(b) Perplexity}\par\smallskip
+\begin{tabular}{lrllrll}
+\toprule
+ & \multicolumn{3}{c}{Llama-3.1-8B} & \multicolumn{3}{c}{Qwen2.5-7B}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+arm & bits & $\Delta$ [95\% CI] & TOST & bits & $\Delta$ [95\% CI] & TOST\\
+\midrule
+full KV      & 3.5592  & $+0.1452$ [$+0.1162$, $+0.1784$] & n.d. & 3.7052  & $+0.1015$ [$+0.0905$, $+0.1131$] & fails\\ % source: docs/paper/tables/gate1.md:32,62
+r64 gist     & 3.7043  & reference & & 3.8068 & reference & \\ % source: docs/paper/tables/gate1.md:33,63
+no-gist      & 3.6511  & $+0.0533$ [$+0.0386$, $+0.0700$]\ddag & fails & 3.7878 & $+0.0190$ [$+0.0038$, $+0.0337$]\ddag & fails\\ % source: docs/paper/tables/gate1.md:34,64
+frozen basis & 3.7066  & $-0.0023$ [$-0.0071$, $+0.0026$] & passes & 3.8205 & $-0.0137$ [$-0.0224$, $-0.0047$]$^{*}$ & fails\\ % source: docs/paper/tables/gate1.md:35,65
+FD, $\ell=r$ & 3.7784  & $-0.0741$ [$-0.0912$, $-0.0570$] & fails & 3.9007 & $-0.0939$ [$-0.1098$, $-0.0772$] & fails\\ % source: docs/paper/tables/gate1.md:36,66
+Oja, tuned   & 3.7489  & $-0.0445$ [$-0.0615$, $-0.0284$] & fails & 3.8778 & $-0.0710$ [$-0.0867$, $-0.0548$] & fails\\ % source: docs/paper/tables/gate1.md:38,68
+random basis & 10.3215 & $-6.6172$ [$-6.8647$, $-6.4195$] & n.d. & 11.0329 & $-7.2261$ [$-7.5297$, $-6.9182$] & n.d.\\ % source: docs/paper/tables/gate1.md:39,69
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:gate1} lists every arm. Three contrasts carry the result.
+
+\paragraph{Gist against no-gist (F2).} The gist cache retrieved less in all six operative
+cells. On Llama its multi-key accuracy was 0.42 [0.24, 0.61] against the control's 0.92
+[0.74, 0.98], and its multi-value accuracy 0.25 [0.12, 0.45] against 0.88 [0.69, 0.96]; both
+gaps are Holm-significant. The Qwen gaps (20, 19 and 5 hits against 23, 24 and 10) are not.
+% source: docs/paper/tables/gate1.md:18-19 (Llama Wilson intervals, marks), 48-49 (Qwen counts, no marks)
+Perplexity was higher in both families. On Llama the gap was $+0.0533$ bits per token
+[$+0.0386$, $+0.0700$] (Holm $p=9.5\times10^{-7}$), and the whole interval lies above the
+$0.02$ margin. On Qwen it was $+0.0190$ [$+0.0038$, $+0.0337$] (Holm $p=0.0435$): real, but
+with its point estimate inside the margin and a failed TOST, so it is not shown to exceed
+the margin. Descriptively, the no-gist cache came within two hits of full KV in every
+operative cell, and it led the gist on vt in both families.
+% source: docs/paper/tables/gate1.md:34,64 (ppl); gate1.md:17,19,47,49 (within two hits of full); gate1.md:18-19,48-49 (vt 20 vs 10, 13 vs 7)
+
+\paragraph{Gist against frozen basis (F1).} No retrieval member separated. On Llama the
+perplexity difference was $-0.0023$ [$-0.0071$, $+0.0026$] and the TOST passed: the tracked
+and frozen bases are equivalent within $\pm0.02$ bits. On Qwen the tracked basis was better
+by $0.0137$ [$0.0047$, $0.0224$] bits (Holm $p=0.0167$) and the TOST failed ($p=0.09$), so
+equivalence is not shown there. Multi-value retrieval sat near the floor (6 and 5 hits of
+24), where 24 prompts leave little power; non-separation there is not equivalence.
+% source: docs/paper/tables/gate1.md:20,50 (no marks); 35,65 (deltas, Holm); 88 (TOST p 0.09); 18,48 (6 and 5 hits)
+
+\paragraph{Floor and other trackers.} The random basis retrieved nothing, and its perplexity
+was 10.32 and 11.03 bits per token against the reference's 3.70 and 3.81. The basis must come
+from the data: it reconstructs gist tokens, and its residual picks the tier. So F1 says that
+the gist's bytes are better spent on exact tokens, not that the basis does nothing. Nor will
+any tracker do: the reference beat FD at $\ell=r$ and tuned Oja on perplexity in both
+families ($\Delta$ from $-0.0445$ to $-0.0939$ bits), and FD on Qwen multi-key (19 against 9
+hits; Holm $p=0.027$).
+% source: docs/paper/tables/gate1.md:24,54 (0/24); 33,39,63,69 (bits); 36,38,66,68 (deltas); 48,51,93 (19 vs 9, Holm 0.027)
+
+\paragraph{Verdict.} The rule returned \undecided: no family separated, since the reference
+never beat no-gist, and the FD separations and Qwen's frozen TOST blocked branch C.
+% source: docs/paper/tables/gate1.md:88-94
+The data are not silent on the gist's value per byte, since the byte-matched control matched
+or beat the gist on both axes in both families. But the rule licenses neither ``the tracked
+gist does work'' nor ``the tracker is interchangeable'', and we claim neither. Five simulated
+blind readers (fresh language-model agents given only the table and the pre-registration;
+not external review) agreed that the verdict follows the rule and read its substance as a
+null for the tracker. The experimenter had seen the verdict line before they ran.
+% source: docs/plan/reviews/2026-09-24-gate1/meta.md:3-7,15 (five readers, agreement, process deviation)
+
+\section{Two methodology lessons}
+
+\subsection{Cycled filler made the gist cache look at ceiling (F3)}
+
+Before Gate~1 we scored retrieval with an earlier in-house needle generator
+\citep[in the style of][]{kamradt2023needle} whose haystack cycled ten fixed sentences. A
+pre-registered check re-ran the same rank-64 configuration on Llama-3.1-8B at 16K (0.150 of
+full KV's stored bits; 12 prompts per cell from 6 trials $\times$ 2 seeds), on cycled filler
+and on WikiText-2 test sentences \citep{merity2016pointer}.
+% source: prereg/filler_realism.md:35-36,53,277-280 (n 12 = 6 trials x seeds 0 1; 16384; WikiText-2 test split); 0.150 = the Section 2 design arithmetic for the same r64 arm on Llama at 16K
+On cycled filler the gist cache scored 12/12 on single, multi-key and multi-value retrieval
+(Wilson [0.76, 1.00] each); on WikiText it scored 3/12 [0.09, 0.53], 1/12 [0.01, 0.35] and
+0/12 [0.00, 0.24]. Full KV scored 12, 12 and 11 of 12 on WikiText and 12 of 12 on cycled
+filler. The prompts differ, so the test is unpaired; Fisher's exact test gives a two-sided
+$p\le3.4\times10^{-4}$ for each drop, with or without Holm correction.
+% source: docs/paper/tables/filler_realism.md (counts, Wilson, Fisher 3.4e-4 / 9.6e-6 / 7.4e-7; make filler)
+
+No byte-matched no-gist arm ran on cycled filler, so we cannot say that cycled filler
+reverses Gate~1's comparison. The defensible claim is narrower: cycled filler put the gist
+cache at ceiling on the three task types where, on real documents, a byte-matched
+exact-token cache beat it. We did not measure why; plausibly, ten repeated sentences make the
+KV stream nearly low-rank, so the basis reproduces the haystack and each needle stands out in
+the residual. The check is narrow (one model, one context, 12 prompts per cell), but its cost
+to us was not. Every retrieval headline in our earlier draft came from this generator, and
+because it carried RULER's task names, readers took it for the benchmark, as did we. Do not
+name an in-house generator after an external benchmark, and use realistic haystacks before
+the first headline number.
+% source: prereg/filler_realism.md:35 (n 12 per cell)
+
+\subsection{An incremental-SVD basis lost orthonormality silently (F4)}\label{sec:orth}
+
+The block update keeps $U$ orthonormal only in exact arithmetic: it orthogonalizes each
+block's residual against $U$ by Gram--Schmidt, which presumes $U$ orthonormal, so a defect
+can compound. Loss of orthogonality under Gram--Schmidt is classical \citep{giraud2005loss}.
+Our earlier code never checked $U^\top U$, so nothing reported the defect.
+% source: docs/plan/CODE_AUDIT.md:156,171 (no U^T U check; Gram-Schmidt against a non-orthonormal U)
+
+A pre-registered experiment measured the effect at 16K on 16 PG-19 validation windows, with
+pure-gist arms (no exact tier) at ranks 256 and 128 that expose the mechanism and are not
+operating points; guarded and unguarded arms differ only in the guard.
+% source: docs/paper/tables/ppl_hygiene_table4_qwen_r256.md (16 windows; make table4); prereg/hygiene_table4.md:76-98 (ranks 256/128, no exact tier, guard knobs the only difference)
+On Qwen2.5-7B at rank 256 the unguarded arm scored 14.2651 bits per token against 3.3238 for
+full KV, an increase of $+10.9414$ [$+10.6743$, $+11.2482$]; with the guard the increase was
+$+0.1705$ [$+0.1511$, $+0.1966$]. The guard removed $10.7708$ [$10.4993$, $11.0823$] bits,
+98.4\% of the increase.
+% source: docs/paper/tables/ppl_hygiene_table4_qwen_r256.md (14.2651, 3.3238, +10.9414, +0.1705; make table4)
+% source: docs/paper/tables/ppl_hygiene_table4_qwen_r256_vs_tol.md (+10.7708 [+10.4993, +11.0823]; make table4)
+At rank 128 it cut Qwen's increase from $+0.6881$ [$+0.2993$, $+1.3304$] to $+0.0838$.
+% source: docs/paper/tables/ppl_hygiene_table4_qwen_r128.md (+0.6881, +0.0838; make table4)
+On Llama-3.1-8B at rank 256 the unguarded and guarded arms sat $+0.0212$ and $+0.0196$ bits
+above full KV, both equivalent to it within $\pm0.05$.
+% source: docs/paper/tables/ppl_hygiene_table4_llama.md (+0.0212, +0.0196, TOST +/-0.05; make table4)
+% the window-maximum ||U^T U - I||_F values are in the pods' diag.jsonl; no make target renders them, so none is given
+
+The defect is silent in two senses: it raised no error, and on Llama it did no visible harm,
+while on Qwen it dominated. The guard is necessary but not sufficient: with it, Qwen at rank
+256 still sat 0.17 bits above full KV. Every Gate-1 arm ran guarded, so we did not measure
+the rank-64 gist without the guard. Anyone who maintains a basis online should check
+$\lVert U^\top U-I\rVert$ and repair on tolerance.
+% source: docs/paper/tables/ppl_hygiene_table4_qwen_r256.md (+0.1705; make table4)
+
+\section{Limitations}\label{sec:limits}
+
+\paragraph{The byte match bills the gist at fp32.} This is the shipped default and the
+weakest point of F2. In bf16 the same gist bills 0.567 (Llama) and 0.538 (Qwen) of those
+bits, and it passed its pre-registered non-inferiority test: both perplexity TOSTs passed
+($-0.0007$ and $+0.0102$ bits), and no retrieval task lost significantly (worst point
+estimates $+0.125$ and $+0.083$, Holm $p=1$).
+% source: docs/paper/tables/gate1.md:78-79,83-84 (sbits 0.5667 / 0.5382; TOST; worst point estimates; Holm p 1)
+That pre-registration requires byte-matched comparisons to be re-run at the new bytes,
+against no-gist caches of 1,355 and 2,389 exact tokens. This was never done, so F2 is shown
+against the fp32 gist only.
+% source: docs/paper/tables/gate1.md:86 (re-plan consequence); prereg/bf16_gist.md:376-378 (H 1355 / 2389)
+
+\paragraph{One design, one operating point.} We ran $r=64$ and $h=256$ with one seed at 16K.
+We did not run a larger rank with the guard at a larger budget, a 32K context, the official
+RULER harness or LongBench. We ran no OjaKV, LESS, LoLA or ShadowKV arm, and our Oja arm is
+not OjaKV. FD ran at $\ell=r$, and Oja on a schedule tuned at 1B. We did not separate the
+basis's two roles, reconstruction and tier selection.
+% source: prereg/gate1_tracker_swap_v2.md:1214-1229 (what the test does not decide)
+
+\paragraph{Two families.} A second stage would have added Mistral-7B-v0.3
+\citep{jiang2023mistral7b}. It was aborted about 40 minutes after launch, with no records
+kept. The recorded reason: the first stage had separated neither family, so a third could not
+reach branch A/B, and Qwen results already blocked branch C. Mistral could only have
+corroborated.
+% source: docs/plan/DECISIONS.md:299-302 (D-011 addendum 16: abort, about 40 min, reason)
+
+\paragraph{Statistics.} Retrieval significance comes from Llama alone; on Qwen only the
+direction agrees. Qwen's full-KV multi-value ceiling was 12 of 24. McNemar's test treats
+prompts as independent, although they share haystacks.
+% source: docs/paper/tables/gate1.md:19,49 (marks); 47 (Qwen full multi-value 12/24)
+
+\paragraph{What the control is.} The no-gist cache holds 2,423 or 4,460 exact tokens chosen
+by a norm-like score. F2 says the gist was worse than the same bytes spent on exact tokens,
+not that it was worse than nothing.
+% source: prereg/gate1_tracker_swap_v2.md:341 (H 2423 / 4460)
+
+\paragraph{No systems claim.} The implementation reconstructs gist tokens before attention.
+We claim nothing about speed or resident memory.
+
+\section{Conclusion}
+
+At matched stored bits, a rank-64 gist tracked by block incremental SVD did not earn its
+bytes: on two model families at 16K, exact tokens bought with the same bytes retrieved at
+least as well and gave lower perplexity. The tracker was not irrelevant, since FD and tuned
+Oja did worse and the basis had to come from the data, but the exact tier carried retrieval.
+Before a headline number, builders of hybrid low-rank caches can run three cheap checks: a
+byte-matched exact-token control, real-text haystacks, and an orthonormality guard.
+% source: docs/paper/tables/gate1.md:18-19,34,36,38,48-49,64,66,68
+
+\paragraph{Reproducibility.} Table~\ref{tab:gate1} is regenerated by \texttt{make gate1} from
+committed per-trial records whose manifests pass the repository's manifest check (768 trials
+per model, no errors); the pre-registration was committed before the launch.
+% source: scripts/pod.py check results/gate1_v2_stage1_{llama,qwen} -> OK (768 trials, 0 errors); prereg/gate1_tracker_swap_v2.md first commit 4c8b5d7, launch a659f38
+Section~4's numbers come from \texttt{make filler} and \texttt{make table4}, over pods that
+meet the same two conditions. Each manifest records the git commit, configuration hash, model
+revision, dataset digests, library versions and GPU. Code, configurations, pre-registrations
+and per-trial records are available on request.
+% source: Makefile table4 target; filler target (make filler)
+
+\bibliographystyle{plainnat}
+\bibliography{../refs,note}
+
+\end{document}

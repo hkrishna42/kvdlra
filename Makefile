@@ -7,7 +7,7 @@ PY ?= .venv/bin/python
 # last word names the interpreter, and `uv run` puts its own venv bin/ on PATH anyway.
 export PATH := $(dir $(abspath $(lastword $(PY)))):$(PATH)
 
-.PHONY: test tables gate1 kernel_smoke kernel_smoke2 table4 env figures check clean
+.PHONY: test tables gate1 kernel_smoke kernel_smoke2 table4 filler env figures check clean
 # No -q here: pyproject's addopts already carries one, and a second one suppresses the
 # `N passed in Ns` line -- a green run that reports no count is not a verification.
 test:
@@ -43,6 +43,12 @@ table4:
 	$(PY) scripts/tables.py ppl --pod hygiene_table4_qwen_r128 --baseline isvd_r128_tol --out docs/paper/tables/ppl_hygiene_table4_qwen_r128_vs_tol.md
 	$(PY) scripts/tables.py ppl --pod hygiene_table4_llama --baseline full --out docs/paper/tables/ppl_hygiene_table4_llama.md
 	$(PY) scripts/tables.py ppl --pod hygiene_table4_llama --baseline isvd_r256_tol --out docs/paper/tables/ppl_hygiene_table4_llama_vs_tol.md
+
+# The filler-realism contrast (prereg/filler_realism.md "Primary contrast" + "Decision rule",
+# as amended; read at DECISIONS D-005): the real-text pod, then the cycled-filler control
+# pod. Outside the `table*.md` glob like `gate1`, so `tables` stays diff-clean beside it.
+filler:
+	$(PY) scripts/tables.py retrieval --pods results/filler_realism results/filler_realism_cycle --out docs/paper/tables/filler_realism.md
 
 # --allow-existing: `make env` is re-run to pick up a pin change, and uv refuses an
 # existing .venv without it.

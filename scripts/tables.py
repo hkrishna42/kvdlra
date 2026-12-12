@@ -19,11 +19,13 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
+from fractions import Fraction
 from functools import cache
 from pathlib import Path
 from typing import Literal, TypedDict, cast
 
 import _paths  # noqa: F401
+from scipy.stats import fisher_exact
 
 from kvdlra.accounting import bug_footprint
 from kvdlra.eval import gate1
@@ -53,7 +55,16 @@ from kvdlra.eval.records import (
     window_bits,
     write_jsonl,
 )
-from kvdlra.eval.stats import Key, McNemar, mcnemar_exact, paired_bootstrap, tost, wilson
+from kvdlra.eval.stats import (
+    Key,
+    McNemar,
+    holm,
+    mcnemar_exact,
+    newcombe,
+    paired_bootstrap,
+    tost,
+    wilson,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 MODEL_BY_TAG = {  # the exact HF ids the Week-18/19 pods ran
@@ -845,6 +856,123 @@ def ppl_table(results: Path, out: Path, baseline: str = "full", delta: float = 0
     out.write_text("\n".join(md) + "\n")
 
 
+# ------------------------------------------------------------ filler realism (D-005)
+
+FILLER_PREREG = "prereg/filler_realism.md"
+FILLER_FAMILY = ("bugSseed-r64-h256", "bugSseed-r64-h256-q4")  # the two arms the rule names
+FILLER_DESCRIPTIVE = ("vt",)  # Amendment 2 (A2.3): `full` itself scored vt 1/12 on real text
+DROP_FIRES = Fraction(1, 4)  # "drops by more than 0.25", on point estimates; exact, not float
+
+
+def _filler_cells(pod_dir: Path) -> tuple[set[int], dict[tuple[str, str], tuple[int, int]]]:
+    """One pod's ``(arm, task) -> (hits, n)`` and the ctx values it ran. Refuses an error
+    row (A1.2: such a cell is outside the rule) and a repeated (seed, trial), as `_keyed`
+    does, so no cell is silently short or padded."""
+    src = pod_dir / "trials.jsonl"
+    if not src.is_file():
+        raise SystemExit(f"retrieval: no per-trial records at {src}")
+    cells: dict[tuple[str, str], dict[Key, int]] = {}
+    ctxs = set()
+    for r in (cast(TrialRecord, x) for x in read_jsonl(src)):
+        key, trial = (r["arm"], r["task"]), (r["seed"], r["trial"])
+        if r["error"]:
+            raise SystemExit(f"retrieval: error row in {src}: {key} {trial} (A1.2)")
+        if trial in cells.setdefault(key, {}):
+            raise SystemExit(f"retrieval: duplicate (seed,trial) in {src}: {key} {trial}")
+        cells[key][trial] = r["hit"]
+        ctxs.add(r["ctx"])
+    return ctxs, {k: (sum(v.values()), len(v)) for k, v in cells.items()}
+
+
+def retrieval_table(real: Path, cycled: Path, out: Path) -> None:
+    """`prereg/filler_realism.md`'s "Primary contrast" and "Decision rule", as amended,
+    over the real-text pod and the cycled-filler pod.
+
+    Per (arm, task): each pod's hits/n [Wilson 95%]; where both pods ran the cell, the drop
+    p_cycled - p_real with a Newcombe interval and Fisher's exact two-sided p -- unpaired,
+    because the two fillers give the same (seed, trial) a different prompt. Holm over the
+    family's Fisher p-values (the two arms the rule names x every task but vt) is the
+    secondary column; the rule itself fires on the point estimate. Everything else is
+    descriptive. Written outside the `table*.md` glob, like `ppl_table`.
+    """
+    (ctx_a, a), (ctx_b, b) = _filler_cells(real), _filler_cells(cycled)
+    if len(ctx_a | ctx_b) != 1:
+        raise SystemExit(f"retrieval: one ctx per table, got {sorted(ctx_a | ctx_b)}")
+    (ctx,) = ctx_a | ctx_b
+    keys = sorted(a.keys() | b.keys(), key=lambda k: (k[0], TASKS.index(k[1])))
+    family = [k for k in keys if k[0] in FILLER_FAMILY and k[1] not in FILLER_DESCRIPTIVE]
+    fisher = {
+        k: float(fisher_exact([[b[k][0], b[k][1] - b[k][0]], [a[k][0], a[k][1] - a[k][0]]])[1])
+        for k in keys
+        if k in a and k in b
+    }
+    members = [k for k in family if k in fisher]
+    adj = dict(zip(members, holm([fisher[k] for k in members]), strict=True))
+
+    def wil(c: dict[tuple[str, str], tuple[int, int]], k: tuple[str, str]) -> str:
+        if k not in c:
+            return "not run"
+        lo, hi = wilson(*c[k])
+        return f"{c[k][0]}/{c[k][1]} [{lo:.3f}, {hi:.3f}]"
+
+    body = []
+    for k in keys:
+        row = [*k, wil(a, k), wil(b, k)]
+        if k in fisher:
+            (kc, nc), (kr, nr) = b[k], a[k]
+            lo, hi = newcombe(kc, nc, kr, nr)
+            row += [f"{kc / nc - kr / nr:+.3f} [{lo:+.3f}, {hi:+.3f}]", f"{fisher[k]:.2e}"]
+        else:
+            row += ["--", "--"]
+        if k not in family:
+            row += ["descriptive"] * 2
+        elif k not in adj:
+            row += ["not computed"] * 2
+        else:
+            fires = Fraction(*b[k]) - Fraction(*a[k]) > DROP_FIRES
+            row += [f"{adj[k]:.2e}", "fires" if fires else "no"]
+        body.append(row)
+
+    def cite(d: Path) -> str:
+        try:
+            return str(d.resolve().relative_to(REPO_ROOT))
+        except ValueError:
+            return str(d)
+
+    notes = [
+        f"pre-registration: {FILLER_PREREG}, 'Primary contrast' and 'Decision rule', as"
+        " amended (A1.2 error rows, A1.3 control pod, A2 vt)",
+        f"source: real = {cite(real)}/trials.jsonl, cycled = {cite(cycled)}/trials.jsonl;"
+        f" ctx {ctx}",
+        "cell: hits/n [Wilson 95%]; `not run` = that pod has no such cell",
+        "drop: p_cycled - p_real, two independent samples (no pairing across fillers)"
+        " [Newcombe 95%, method 10]; Fisher: exact, two-sided (scipy.stats.fisher_exact)",
+        "Holm (secondary; does not modify the rule): over the Fisher p of"
+        f" {', '.join(FILLER_FAMILY)} x every task but vt (registered family 2 x 3 = 6,"
+        f" Amendment 2); here {len(family)} members, Holm at the realised m={len(members)};"
+        " a member with no cycled cell is `not computed`",
+        "rule: fires when a member's drop is > 0.25 on point estimates; vt, `full` and the"
+        " KIVI arms are descriptive",
+        "cycled side: the control pod (A1.3), not the archived paper-v1 reference rows the"
+        " prereg's contrast names; an arm it did not run reads `not run`",
+    ]
+    header = [
+        "arm",
+        "task",
+        f"real ({real.name})",
+        f"cycled ({cycled.name})",
+        "drop [Newcombe 95%]",
+        "Fisher p",
+        "Holm p (secondary)",
+        "drop > 0.25",
+    ]
+    md = [f"## Filler realism — {real.name} vs {cycled.name}"]
+    md += [f"<!-- {x} -->" for x in notes]
+    md += _md_rows(header, body)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(md) + "\n")
+
+
 # ---------------------------------------------------------------------- Gate 1
 
 GATE1_PREREG = "prereg/gate1_tracker_swap_v2.md"
@@ -1476,6 +1604,16 @@ def main() -> None:
     p.add_argument("--out", default=None, help="default: docs/paper/tables/ppl_<pod>.md")
     p.add_argument("--baseline", default="full", help="the arm every other is paired against")
     p.add_argument("--delta", type=float, default=0.05, help="TOST margin, bits/token")
+    r = sub.add_parser(
+        "retrieval",
+        help=f"the filler-realism contrast ({FILLER_PREREG}): Wilson per cell, the drop with a"
+        " Newcombe interval, Fisher exact, Holm over the rule's family; written outside the"
+        " `table*.md` set `build` pins",
+    )
+    r.add_argument(
+        "--pods", nargs=2, required=True, help="results/<pod> dirs: real-text pod, then cycled pod"
+    )
+    r.add_argument("--out", required=True)
     g = sub.add_parser(
         "gate1",
         help=f"the Gate-1 table ({GATE1_PREREG}): Holm-corrected retrieval contrasts, the"
@@ -1501,6 +1639,8 @@ def main() -> None:
     elif a.cmd == "ppl":
         out = Path(a.out) if a.out else REPO_ROOT / "docs/paper/tables" / f"ppl_{a.pod}.md"
         ppl_table(REPO_ROOT / "results" / a.pod, out, a.baseline, a.delta)
+    elif a.cmd == "retrieval":
+        retrieval_table(Path(a.pods[0]), Path(a.pods[1]), Path(a.out))
     elif a.cmd == "gate1":
         gate1_table([Path(p) for p in a.pods], Path(a.out))
     elif a.cmd == "latency":

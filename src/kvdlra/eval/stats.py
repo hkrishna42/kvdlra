@@ -30,6 +30,15 @@ def wilson(hits: int, n: int, conf: float = 0.95) -> tuple[float, float]:
     return float(ci.low), float(ci.high)
 
 
+def newcombe(k1: int, n1: int, k2: int, n2: int) -> tuple[float, float]:
+    """95% interval on ``k1/n1 - k2/n2`` for two INDEPENDENT proportions: Newcombe's
+    (1998) method 10, the hybrid score interval built from the two Wilson intervals."""
+    p1, p2 = k1 / n1, k2 / n2
+    (l1, u1), (l2, u2) = wilson(k1, n1), wilson(k2, n2)
+    d = p1 - p2
+    return d - float(np.hypot(p1 - l1, u2 - p2)), d + float(np.hypot(u1 - p1, p2 - l2))
+
+
 def mcnemar_exact(a: dict[Key, int], b: dict[Key, int]) -> McNemar | None:
     shared = sorted(set(a) & set(b))
     if not shared:

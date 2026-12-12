@@ -7,7 +7,7 @@ PY ?= .venv/bin/python
 # last word names the interpreter, and `uv run` puts its own venv bin/ on PATH anyway.
 export PATH := $(dir $(abspath $(lastword $(PY)))):$(PATH)
 
-.PHONY: test tables gate1 kernel_smoke kernel_smoke2 env figures check clean
+.PHONY: test tables gate1 kernel_smoke kernel_smoke2 table4 env figures check clean
 # No -q here: pyproject's addopts already carries one, and a second one suppresses the
 # `N passed in Ns` line -- a green run that reports no count is not a verification.
 test:
@@ -32,6 +32,17 @@ kernel_smoke:
 # its own pod dir and out file, outside the `table*.md` glob so `tables` stays diff-clean.
 kernel_smoke2:
 	$(PY) scripts/tables.py latency --pods results/kernel_smoke2 --out docs/paper/tables/kernel_smoke2.md
+
+# Table 4 (prereg/hygiene_table4.md; read at DECISIONS D-011 addendum 8): each hygiene pod
+# paired against `full`, then against its tolerance-guard arm (the guard's share). Named
+# `ppl_*`, outside the `table*.md` glob like `gate1`, so `tables` stays diff-clean beside it.
+table4:
+	$(PY) scripts/tables.py ppl --pod hygiene_table4_qwen_r256 --baseline full --out docs/paper/tables/ppl_hygiene_table4_qwen_r256.md
+	$(PY) scripts/tables.py ppl --pod hygiene_table4_qwen_r256 --baseline isvd_r256_tol --out docs/paper/tables/ppl_hygiene_table4_qwen_r256_vs_tol.md
+	$(PY) scripts/tables.py ppl --pod hygiene_table4_qwen_r128 --baseline full --out docs/paper/tables/ppl_hygiene_table4_qwen_r128.md
+	$(PY) scripts/tables.py ppl --pod hygiene_table4_qwen_r128 --baseline isvd_r128_tol --out docs/paper/tables/ppl_hygiene_table4_qwen_r128_vs_tol.md
+	$(PY) scripts/tables.py ppl --pod hygiene_table4_llama --baseline full --out docs/paper/tables/ppl_hygiene_table4_llama.md
+	$(PY) scripts/tables.py ppl --pod hygiene_table4_llama --baseline isvd_r256_tol --out docs/paper/tables/ppl_hygiene_table4_llama_vs_tol.md
 
 # --allow-existing: `make env` is re-run to pick up a pin change, and uv refuses an
 # existing .venv without it.

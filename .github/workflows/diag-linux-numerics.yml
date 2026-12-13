@@ -24,17 +24,9 @@ jobs:
           lscpu | grep -E "Model name|^CPU\(s\)|Flags" | sed -E 's/(Flags:).*(avx512f|avx2).*/\1 ...\2.../' ; nproc
           grep -o -w -E 'avx2|avx512f|avx512_bf16|amx_tile|fma' /proc/cpuinfo | sort | uniq -c
           .venv/bin/python -c "import torch;print(torch.__version__, torch.backends.cpu.get_cpu_capability(), torch.get_num_threads(), torch.backends.mkl.is_available())"
-      - name: variants (CPU wheel, .venv/bin/python, no uv run)
+      - name: golden run - does the cache guard fire?
         run: |
           P=.venv/bin/python
-          run() { echo "### $*"; env "$@" $P diag/ci_diag.py --orth --golden; env "$@" $P -m pytest -q -s tests/test_kernel_path.py::test_bf16_calibration_of_the_near_tie_margin 2>&1 | grep -E "bf16_calibration\]|passed|failed"; }
-          run X=default
-          run OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-          run ATEN_CPU_CAPABILITY=default
-          run MKL_CBWR=COMPATIBLE
-          run MKL_ENABLE_INSTRUCTIONS=AVX2
-          run OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 ATEN_CPU_CAPABILITY=default MKL_CBWR=COMPATIBLE
-      - name: uv run (re-synced env, as ci.yml)
-        run: |
-          uv run python -c "import torch;print(torch.__version__, torch.backends.cpu.get_cpu_capability())"
-          uv run python diag/ci_diag.py --orth --golden
+          for e in X=default MKL_CBWR=COMPATIBLE "OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 ATEN_CPU_CAPABILITY=default MKL_CBWR=COMPATIBLE"; do
+            echo "### $e"; env $e $P diag/ci_diag.py --golden --golden-guard
+          done

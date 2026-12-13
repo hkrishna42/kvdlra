@@ -86,3 +86,30 @@ if __name__ == "__main__":
         from tests.test_golden_cache import _run
 
         print(json.dumps({"golden": _run()}))
+
+
+def golden_guard() -> dict[str, object]:
+    """The golden's r64 run with a diag row per absorb: did the cache's orth guard fire?"""
+    from tests import test_golden_cache as g
+
+    from kvdlra.cache import BugStreamingCache
+    from kvdlra.eval.frontier import _prefill_chunked
+
+    model = g._tiny_llama()
+    cache = BugStreamingCache(
+        model, coord_budget=g.T + g.RECENT_WINDOW + g.ABSORB_BLOCK, diag_every=1, **g.CONFIG
+    )
+    ids = torch.randint(0, 256, (1, g.T), generator=torch.Generator().manual_seed(g.STREAM_SEED))
+    with torch.no_grad(), cache.attach(model):
+        _prefill_chunked(model, cache, ids, g.CHUNK)
+    rows = cache.drain_diag()
+    return {
+        "rows": len(rows),
+        "max_orth_k": max(r["orth_err_k"] for r in rows),
+        "max_orth_v": max(r["orth_err_v"] for r in rows),
+        "fixed": sum(bool(r["fixed_k"]) or bool(r["fixed_v"]) for r in rows),
+    }
+
+
+if "--golden-guard" in sys.argv:
+    print(json.dumps({"golden_guard": golden_guard()}))

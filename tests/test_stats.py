@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from kvdlra.eval.stats import bh, holm, mcnemar_exact, paired_bootstrap, tost, wilson
+from kvdlra.eval.stats import bh, holm, mcnemar_exact, newcombe, paired_bootstrap, tost, wilson
 
 
 def test_wilson_12_of_12_lower_bound() -> None:
@@ -12,6 +12,13 @@ def test_wilson_12_of_12_lower_bound() -> None:
 def test_wilson_rejects_bad_cells() -> None:
     with pytest.raises(ValueError):
         wilson(13, 12)
+
+
+def test_newcombe_matches_newcombe_1998_table_ii() -> None:
+    """Method 10 (hybrid score from two Wilson intervals, no continuity correction):
+    Newcombe (1998), Stat Med 17:873, Table II examples (a) and (b), for p1 - p2."""
+    assert newcombe(56, 70, 48, 80) == pytest.approx((0.0524, 0.3339), abs=5e-5)
+    assert newcombe(9, 10, 3, 10) == pytest.approx((0.1705, 0.8090), abs=5e-5)
 
 
 def test_mcnemar_10_0_and_6_0() -> None:

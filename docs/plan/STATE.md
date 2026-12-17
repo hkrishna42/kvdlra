@@ -216,3 +216,15 @@
 - **Pushed:** `claude/ecstatic-knuth-158ba5`.
 - **Blocked:** `ci.yml` runs only on pushes to main/week7 or on a pull request, so pushing the branch started no run. A draft PR on this public repo needs the owner's own yes, and that has been asked.
 - **Side-effect check, once CI runs:** main's run 49070920220 at bfea4f9 (no `MKL_CBWR`) gave 3 failed, 685 passed, 9 skipped. The branch should give 0 failed, 687 passed, 10 skipped (the same 9 plus the golden's D-020 skip). Any other count means a test moved under the variable, and the lane stops and reports.
+
+## 2026-12-17 — CI on the branch: every test passes; red only at `make check` on `results/gate1_preflight`; BLOCKED on the owner (no change made)
+- Draft PR hkrishna42/kvdlra#5 (opened on the owner's "Open draft PR", only to run CI), run 50141489791 at 4c18faf.
+  - Ruff, mypy, Pytest, Tables and Figures are green.
+  - **Pytest: 687 passed, 10 skipped, 0 failed.**
+- **Side-effect check of `MKL_CBWR=COMPATIBLE`: passed.** Main's run 49070920220 at bfea4f9, without the variable, gave 3 failed, 685 passed, 9 skipped. The branch run's skips are the same 9 plus the golden's D-020 skip (Linux x86_64, MKL). Both runs collect 697 tests, so every other test passed in both.
+- The re-scoped orthonormality tripwire (D-019) and the κ calibration (D-021, κ = 8) pass on the Linux runner.
+- **Red at the last step, `make check`.** `results/gate1_preflight` fails `pod.py check` with 12 `CHECK FAIL cells` lines (cells with 0 or 1 of 12 records). This is the partial harvest D-011 addendum 10 recorded in September. `make check` exits at the first failing manifest, so CI checked nothing after it.
+  - Checked locally at 4c18faf, one by one: the other 10 pod manifests and all 74 paper-v1 manifests pass.
+  - Main never reached this step, because it failed at Pytest.
+- **Not merged.** The owner's "merge claude/ecstatic-knuth-158ba5 when green" does not apply while the run is red.
+- No change was made to the check, the Makefile or the pod; the owner is deciding how `gate1_preflight` is treated.

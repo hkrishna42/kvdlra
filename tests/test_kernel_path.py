@@ -239,7 +239,11 @@ def test_bf16_calibration_of_the_near_tie_margin(tiny_model: LlamaForCausalLM) -
     quadrature to <= sqrt(32) = 5.66 -> 8; the extrapolation from the tiny model's L_tiny layers
     is kappa = ceil_pow2(rho_hat * sqrt(32 / L_tiny)). kappa <= 8 leaves M as written; kappa > 8
     is A2.3's revision branch, and the failure prints rho_hat / L_tiny / kappa for it. The
-    16 x 16 grid is the pre-registered sample and is never shrunk."""
+    16 x 16 grid is the pre-registered sample and is never shrunk.
+
+    Bound to the stack it was frozen on (D-021): rho_hat = 1.9845 on the Mac (Accelerate) and
+    on x86 MKL under MKL_CBWR=COMPATIBLE, which CI exports; x86 MKL without it reads 2.16-2.43
+    (kappa = 16), a different stack, not a re-read of this one."""
     u = 2.0**-8
     bf16 = copy.deepcopy(tiny_model)
     bf16.bfloat16()  # cast in place to bf16, the dtype the pod runs

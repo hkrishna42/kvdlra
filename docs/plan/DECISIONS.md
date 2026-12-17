@@ -333,3 +333,26 @@
   - The checksums, config, stream and `git_sha` are not regenerated or edited; the only change to the file is the added `platform` key.
 - **Consequence.** The bit-identity tripwire guards source moves on the Mac, where the cleanup ran. On the Linux runner it is a recorded skip, not a check. A Linux golden would need its own DECISIONS entry. The diagnosis shows the fully pinned setting (1 thread + `ATEN_CPU_CAPABILITY=default` + `MKL_CBWR=COMPATIBLE`) gives identical checksums on AMD and Intel, so a Linux golden is possible.
 - **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (Test 1; diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `tests/test_golden_cache.py`.
+
+### D-021 — κ stays 8: the bf16 near-tie calibration is bound to the stack it was frozen on; CI's test step exports `MKL_CBWR=COMPATIBLE`
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17, answering "Bind the golden and κ tests to the stack they were frozen on?"): "Bind both".
+- **Finding.** `tests/test_kernel_path.py::test_bf16_calibration_of_the_near_tie_margin` (prereg/kernel_smoke.md Amendment 2, A2.3) froze ρ̂ = 1.9845, giving κ_raw = 7.938 and κ = 8, on the Mac (Accelerate). On the x86 Linux runners under MKL it reads different values:
+
+  | setting | ρ̂ | κ |
+  |---|---|---|
+  | AMD default | 2.1603 | 16 |
+  | Intel default | 2.1974 | 16 |
+  | 1 thread + ATen default + CBWR | 2.3167 | 16 |
+  | Intel, ATen default | 2.4265 | 16 |
+  | `MKL_CBWR=COMPATIBLE` alone (and AMD with ATen default), on both runner CPUs | 1.9845, to the four printed decimals | 8 |
+- **Decision.** κ stays 8; `M = 2⁻⁵ · top1` stands as written. The calibration is bound to the stack it was frozen on. CI's Pytest step exports `MKL_CBWR=COMPATIBLE`, under which the runners read the frozen ρ̂.
+  - The variable is scoped to that one step, so `make tables`, `make figures` and `make check` run exactly as before.
+  - The test's docstring records the binding.
+  - The test itself, its 16 × 16 grid and its `kappa <= 8` assertion are unchanged.
+- **How this squares with prereg/kernel_smoke.md:869-871.** That clause calls κ = 8 boundary-passing and says κ "must be re-read … before the launch commit if the CPU numeric stack (torch / BLAS) changes". It governs launch commits.
+  - The one launch it covered, `kernel_smoke2` (launch commit 0984a5d, Amendment 2 at 2cb8f97), was launched and read under κ = 8, on the stack the calibration was frozen on.
+  - The CI runner is not a launch stack. The x86 readings above are a different stack's numbers, measured for CI, not a re-read before any launch.
+  - No further kernel launch is planned (the project is closed). If one is ever launched from a stack that does not reproduce ρ̂ = 1.9845, the clause applies in full there: re-read κ on that stack before the launch commit. On x86 MKL without `MKL_CBWR=COMPATIBLE`, that re-read gives κ = 16, which triggers A2.3's revision branch.
+  - Gate 3 stays REFUSED (D-002 re-run addendum); nothing cites the kernel's near-tie margin.
+- **Side-effect check.** The whole CPU suite runs under the variable in CI. Its per-test outcomes are compared against main's last CI run (without the variable) before this is called done; the result goes in STATE.
+- **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (Test 2; diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `.github/workflows/ci.yml`; prereg/kernel_smoke.md A2.3.

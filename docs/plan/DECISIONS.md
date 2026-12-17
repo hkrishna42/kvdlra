@@ -356,3 +356,14 @@
   - Gate 3 stays REFUSED (D-002 re-run addendum); nothing cites the kernel's near-tie margin.
 - **Side-effect check.** The whole CPU suite runs under the variable in CI. Its per-test outcomes are compared against main's last CI run (without the variable) before this is called done; the result goes in STATE.
 - **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (Test 2; diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `.github/workflows/ci.yml`; prereg/kernel_smoke.md A2.3.
+
+### D-022 — `results/gate1_preflight` is known-partial: `pod.py check` prints its short cells as PARTIAL instead of failing
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17, answering "Let the manifest check list gate1_preflight as known-partial instead of failing?"): "Mark it known-partial".
+- **Finding.** PR hkrishna42/kvdlra#5's CI run 50141489791 passed every test but failed its last step. `make check` stopped on `results/gate1_preflight` with 12 short cells (0 or 1 of 12 records). That is the partial harvest D-011 addendum 10 recorded on 2026-09-20: 97 of 240 trials, lost when the Mac slept on battery. Its three compressed arms were re-run as `gate1_preflight_rerun`. Main had never reached this step, because it failed at Pytest first. Every other committed manifest passes: the other 10 pods and the 74 paper-v1 manifests.
+- **Decision.** `scripts/pod.py` names the pod in `KNOWN_PARTIAL`, with its reason. The list lives in the check logic, not as a Makefile skip.
+  - For that pod only, `_cell_fails` routes the SHORT cells (fewer records than `n_trials × seeds`, zero included) to a PARTIAL list.
+  - `check` prints each one as `PARTIAL cells: …` and ends with `<dir>: PARTIAL (97 trials; known-partial, D-022: <reason>)`, so `make check` shows the shortfall rather than hiding it.
+- **What still fails.** On `gate1_preflight`, an over-full cell, a cell no task has, and every other rule: config hash, git SHA, prereg order, errors, the other record files, and env pins. In any other pod, a short cell.
+  - `tests/test_pod_manifest.py::test_check_exempts_only_gate1_preflights_short_cells` pins this. It checks the real pod passes as PARTIAL. It checks a copy with a tampered config hash and an unknown cell fails on both. It checks a copy of `filler_realism_cycle` with one trial dropped fails on cells.
+  - The pod's files are not touched.
+- **Evidence:** CI run 50141489791 (Check step); D-011 addendum 10; `results/gate1_preflight/`; `scripts/pod.py`.

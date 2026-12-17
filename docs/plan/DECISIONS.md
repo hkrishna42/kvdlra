@@ -300,3 +300,70 @@
 - The panel (R5) established that **Stage 2 cannot convert the UNDECIDED verdict**: Stage 1 separated 0 of 2 families (frozen at §4), so A/B (needs ≥ 2) is unreachable even with a fully-separated Mistral, and C is blocked by decided Qwen Stage-1 facts Mistral cannot undo. Mistral could only corroborate the tracker-null descriptively. The owner chose **abort** — conserve the ~$60 credit; the tracker-null already holds on two families, one architecturally distinct (Qwen's 512-wide KV vs Llama/Mistral's 1024-wide).
 - Instance **52423502** destroyed (`echo y | vastai destroy instance`) ~40 min after launch; ≈ **$0.57** billed (credit $60.40 → **$59.83**). Watchdog (pid 43649) + its `caffeinate` killed; nothing left billing. The launch's committed results dir (`results/gate1_v2_stage2_mistral/`, launch manifest only, no harvest) is removed; `configs/pods/gate1_v2_stage2_mistral.yaml` and prereg Amendment 3 are **kept** — a future credit top-up could revive the third-family corroboration, which is prereg-compliant (§9's "not-C → Stage 2") though not verdict-relevant.
 - **Gate-1 outcome stands: UNDECIDED (panel-confirmed); the substantive science is a tracker-null.** No further Stage-2 pod runs without an owner decision + a top-up.
+
+## 2026-12-17 (owner, relayed by the orchestrating session)
+
+### D-019 — the orthonormality tripwire is re-scoped: the bare isvd step runs away on every platform, and the guard catches it
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17): "Go with the recommendations: re-scope the tripwire". This is option (ii) of the CI diagnosis.
+- **Finding.** `tests/test_orth_guard.py::test_shipped_step_stays_below_fix_tol` asserted that the bare `isvd_step` keeps `‖UᵀU − I‖_F < 1e-3` over 200 blocks of the ratchet stream, so "the guard never fires" on it. That claim holds only on the Mac and only up to about block 1650. The step has no orthonormality floor on any platform.
+  - `_augment` projects with a U that is no longer orthonormal, so admitted directions keep a component in span(U), and `[U | q] @ u_loc` folds it back into the error. The SVD factors stay orthonormal and no fallback fires.
+  - On the Mac (Accelerate), on the 3000-block stream, the error first exceeds 1e-3 at blocks 2006 / 1654 / 1824 (seeds 0–2) and then passes 10.
+  - Under x86 Linux MKL (AMD EPYC 9V74, Intel Xeon 8573C, every thread/MKL/ATen setting tried) it exceeds 1e-3 at blocks 107–184 and reaches 36–64 within 200 blocks.
+  - A basis stretched to 2e-3 passes 1 within two blocks on the Mac.
+  - The production guard (`orth_fix_tol=1e-3`) repairs it. On the Mac's own runaway (seed 1, 2400-block stream) it fires once, at 1.01e-3, and leaves 1.8e-5.
+- **Decision.** The step is not changed. Its numerics, the r64 golden and every committed result stand. The tripwire and the guard are kept. The test becomes `test_shipped_step_runs_away_and_the_guard_catches_it` and asserts only what holds on every platform:
+  - (a) from one basis column stretched to `‖UᵀU − I‖` = 2e-3 (just above `orth_fix_tol`), the bare step passes 1 within 20 blocks;
+  - (b) under the guard's rule (re-orthonormalize when not at or below 1e-3) on the same 200 blocks, the guard fires, every repair leaves < 1e-4, and no pre-repair error reaches 1e-1 (`orth_abort_tol`'s default).
+- **What moves out of the assertion.** The per-platform onset horizons go into the module docstring as measurements, not assertions. The "guard never fires" sentence is withdrawn there and in the two `bug_cache.py` comments that repeated it.
+- **Mutation check (Mac).** The new test fails if the repair is a no-op (at `max(repaired) < 1e-4`). It also fails if the step re-orthonormalizes its own output (at `max(bare) > 1.0`).
+- **What this means for runs.** Every arm in `configs/arms/` runs the guard at its default except the two Table-4 controls `isvd_r{128,256}_noguard` (`orth_fix_tol: null`). Those controls are the unguarded measurement by design. The bare tracker outside the cache, or `orth_fix_tol=None`, is not orthonormality-safe on an adversarial stream.
+- **Re-tighten trigger.** If the step is later made to hold orthonormality by itself (option (i)), assertion (a) fails by design. That change needs its own DECISIONS entry, a golden regeneration, and a tightened tripwire.
+- **Still open, not decided here:** `test_r64_cpu_bit_identity` (which platform the golden binds to) and `test_bf16_calibration_of_the_near_tie_margin` (κ, prereg/kernel_smoke.md A2.3). Both still fail on Linux.
+- **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `tests/test_orth_guard.py`.
+
+### D-020 — the r64 golden is bound to the stack it was frozen on (Darwin arm64, Accelerate)
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17, answering "Bind the golden and κ tests to the stack they were frozen on?"): "Bind both".
+- **Finding.** `tests/test_golden_cache.py::test_r64_cpu_bit_identity` compares checksums of the reconstructed middle at `abs=1e-6` against `tests/golden/bug_cache_r64_cpu.json`, which was generated on the owner's Mac. The golden recorded `"device": "cpu"` but not the architecture or the BLAS.
+  - On x86 Linux MKL, platform roundoff flips discrete exact-tier picks. `hh_seeded` comes out 3, 8, 12 or 15 against the golden's 8, depending on the CPU and setting, and the checksums move by about 0.05 %. No Linux setting reproduces the Mac golden.
+  - This is not the orthonormality runaway. The cache guard never fires in this run on any platform (max `orth_err` 5.9–6.8e-5 on Linux, 6.0e-5 on the Mac).
+- **Decision.** The golden is bound to the stack it was frozen on.
+  - The JSON gains a `platform` record, `{"system": "Darwin", "machine": "arm64", "blas": "accelerate"}`, where `blas` is torch's `BLAS_INFO`. The Mac reproduces the golden today under exactly this stack.
+  - `_golden()` writes the same record on any regeneration.
+  - `test_r64_cpu_bit_identity` compares only when the running stack equals the record. Elsewhere it skips with a reason that names D-020 and both stacks.
+  - The checksums, config, stream and `git_sha` are not regenerated or edited; the only change to the file is the added `platform` key.
+- **Consequence.** The bit-identity tripwire guards source moves on the Mac, where the cleanup ran. On the Linux runner it is a recorded skip, not a check. A Linux golden would need its own DECISIONS entry. The diagnosis shows the fully pinned setting (1 thread + `ATEN_CPU_CAPABILITY=default` + `MKL_CBWR=COMPATIBLE`) gives identical checksums on AMD and Intel, so a Linux golden is possible.
+- **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (Test 1; diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `tests/test_golden_cache.py`.
+
+### D-021 — κ stays 8: the bf16 near-tie calibration is bound to the stack it was frozen on; CI's test step exports `MKL_CBWR=COMPATIBLE`
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17, answering "Bind the golden and κ tests to the stack they were frozen on?"): "Bind both".
+- **Finding.** `tests/test_kernel_path.py::test_bf16_calibration_of_the_near_tie_margin` (prereg/kernel_smoke.md Amendment 2, A2.3) froze ρ̂ = 1.9845, giving κ_raw = 7.938 and κ = 8, on the Mac (Accelerate). On the x86 Linux runners under MKL it reads different values:
+
+  | setting | ρ̂ | κ |
+  |---|---|---|
+  | AMD default | 2.1603 | 16 |
+  | Intel default | 2.1974 | 16 |
+  | 1 thread + ATen default + CBWR | 2.3167 | 16 |
+  | Intel, ATen default | 2.4265 | 16 |
+  | `MKL_CBWR=COMPATIBLE` alone (and AMD with ATen default), on both runner CPUs | 1.9845, to the four printed decimals | 8 |
+- **Decision.** κ stays 8; `M = 2⁻⁵ · top1` stands as written. The calibration is bound to the stack it was frozen on. CI's Pytest step exports `MKL_CBWR=COMPATIBLE`, under which the runners read the frozen ρ̂.
+  - The variable is scoped to that one step, so `make tables`, `make figures` and `make check` run exactly as before.
+  - The test's docstring records the binding.
+  - The test itself, its 16 × 16 grid and its `kappa <= 8` assertion are unchanged.
+- **How this squares with prereg/kernel_smoke.md:869-871.** That clause calls κ = 8 boundary-passing and says κ "must be re-read … before the launch commit if the CPU numeric stack (torch / BLAS) changes". It governs launch commits.
+  - The one launch it covered, `kernel_smoke2` (launch commit 0984a5d, Amendment 2 at 2cb8f97), was launched and read under κ = 8, on the stack the calibration was frozen on.
+  - The CI runner is not a launch stack. The x86 readings above are a different stack's numbers, measured for CI, not a re-read before any launch.
+  - No further kernel launch is planned (the project is closed). If one is ever launched from a stack that does not reproduce ρ̂ = 1.9845, the clause applies in full there: re-read κ on that stack before the launch commit. On x86 MKL without `MKL_CBWR=COMPATIBLE`, that re-read gives κ = 16, which triggers A2.3's revision branch.
+  - Gate 3 stays REFUSED (D-002 re-run addendum); nothing cites the kernel's near-tie margin.
+- **Side-effect check.** The whole CPU suite runs under the variable in CI. Its per-test outcomes are compared against main's last CI run (without the variable) before this is called done; the result goes in STATE.
+- **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (Test 2; diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `.github/workflows/ci.yml`; prereg/kernel_smoke.md A2.3.
+
+### D-022 — `results/gate1_preflight` is known-partial: `pod.py check` prints its short cells as PARTIAL instead of failing
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17, answering "Let the manifest check list gate1_preflight as known-partial instead of failing?"): "Mark it known-partial".
+- **Finding.** PR hkrishna42/kvdlra#5's CI run 50141489791 passed every test but failed its last step. `make check` stopped on `results/gate1_preflight` with 12 short cells (0 or 1 of 12 records). That is the partial harvest D-011 addendum 10 recorded on 2026-09-20: 97 of 240 trials, lost when the Mac slept on battery. Its three compressed arms were re-run as `gate1_preflight_rerun`. Main had never reached this step, because it failed at Pytest first. Every other committed manifest passes: the other 10 pods and the 74 paper-v1 manifests.
+- **Decision.** `scripts/pod.py` names the pod in `KNOWN_PARTIAL`, with its reason. The list lives in the check logic, not as a Makefile skip.
+  - For that pod only, `_cell_fails` routes the SHORT cells (fewer records than `n_trials × seeds`, zero included) to a PARTIAL list.
+  - `check` prints each one as `PARTIAL cells: …` and ends with `<dir>: PARTIAL (97 trials; known-partial, D-022: <reason>)`, so `make check` shows the shortfall rather than hiding it.
+- **What still fails.** On `gate1_preflight`, an over-full cell, a cell no task has, and every other rule: config hash, git SHA, prereg order, errors, the other record files, and env pins. In any other pod, a short cell.
+  - `tests/test_pod_manifest.py::test_check_exempts_only_gate1_preflights_short_cells` pins this. It checks the real pod passes as PARTIAL. It checks a copy with a tampered config hash and an unknown cell fails on both. It checks a copy of `filler_realism_cycle` with one trial dropped fails on cells.
+  - The pod's files are not touched.
+- **Evidence:** CI run 50141489791 (Check step); D-011 addendum 10; `results/gate1_preflight/`; `scripts/pod.py`.

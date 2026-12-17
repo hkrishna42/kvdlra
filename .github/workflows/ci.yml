@@ -51,7 +51,13 @@ jobs:
       # Through `make`, not bare pytest: the Makefile puts the venv's bin/ on PATH,
       # and torch's C++ extension loader shells out to the `ninja` EXECUTABLE -- the
       # quant tests fail to JIT without it. `uv run` resolves the same venv.
+      # MKL_CBWR=COMPATIBLE binds the bf16 near-tie calibration (kappa = 8,
+      # prereg/kernel_smoke.md A2.3) to the stack it was frozen on: under it x86 MKL reads
+      # the frozen rho_hat = 1.9845 on both runner CPUs; without it, 2.16-2.43 and kappa = 16
+      # (D-021). Scoped to this step so tables, figures and check run as before.
       - name: Pytest
+        env:
+          MKL_CBWR: COMPATIBLE
         run: make test PY="uv run python"
 
       # The two generated artifacts are part of the gate: `make tables` rebuilds every

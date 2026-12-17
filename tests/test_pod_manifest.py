@@ -121,6 +121,35 @@ def test_check_rejects_a_short_cell(dry_pod: Path, tmp_path: Path) -> None:
     assert r.returncode == 1 and "CHECK FAIL cells" in r.stdout + r.stderr
 
 
+def test_check_exempts_only_gate1_preflights_short_cells(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D-022 (owner: "Mark it known-partial"): the pre-flight's harvest is 97/240 and is
+    recorded as such, so its short cells print as PARTIAL with the reason. Nothing else is
+    exempt: any other rule still fails that pod, and a short cell fails any other pod."""
+    results = REPO_ROOT / "results"
+    assert pod.check(results / "gate1_preflight") == 0
+    out = capsys.readouterr().out
+    assert "PARTIAL cells:" in out and "D-022" in out and "CHECK FAIL" not in out
+
+    no_diag = shutil.ignore_patterns("diag.jsonl*")
+    pre = Path(shutil.copytree(results / "gate1_preflight", tmp_path / "pre", ignore=no_diag))
+    m = json.loads((pre / "manifest.json").read_text())
+    (pre / "manifest.json").write_text(json.dumps({**m, "config_hash": "0" * 64}))
+    stray = {**json.loads((pre / "trials.jsonl").read_text().splitlines()[0]), "ctx": 1}
+    with (pre / "trials.jsonl").open("a") as f:
+        f.write(json.dumps(stray) + "\n")  # a cell no task has: not a shortfall
+    assert pod.check(pre) == 1
+    out = capsys.readouterr().out
+    assert "CHECK FAIL config_hash" in out and "is no cell of any task" in out
+
+    other = Path(shutil.copytree(results / "filler_realism_cycle", tmp_path / "o", ignore=no_diag))
+    rows = (other / "trials.jsonl").read_text().splitlines(keepends=True)
+    (other / "trials.jsonl").write_text("".join(rows[1:]))
+    assert pod.check(other) == 1
+    assert "CHECK FAIL cells:" in capsys.readouterr().out
+
+
 # A whole [pplw] line, a 3-part split one (>400 chars splits into part=i/N groups of
 # 8 -- vast.ai truncates a log line at ~500), and the aggregate ppl line, which is a
 # different artifact and is parsed alongside, never instead.

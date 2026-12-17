@@ -513,9 +513,11 @@ class BugStreamingLayer(CacheLayerMixin):  # type: ignore[no-untyped-call]
         # and abort without ever repairing -- the repair branch cannot fire with no finite
         # fix threshold, so the abort check sees the raw, unrepaired error (fix1 A4).
         # How often the fix fires is a property of the run, not of the defaults. On CPU in
-        # fp32 -- the tests, the r64 golden -- it does not: the measured ceiling is ~7e-4
-        # over 1400 adversarial steps and 6e-5 over the golden, both under the 1e-3
-        # threshold, and that path is the bit-identical one. On the pods it does: at bf16
+        # fp32 over the r64 golden it does not (6e-5 on the Mac and on x86 Linux), and that
+        # path is the bit-identical one. On the adversarial ratchet stream the bare step
+        # runs away on every platform, so the fix fires: past 1e-3 at blocks 1654-2006 on
+        # the Mac and 107-184 under x86 MKL (D-019, tests/test_orth_guard.py). On the pods
+        # it fires routinely: at bf16
         # model dtype the L2 filler-realism diag rows report a repair in essentially every
         # 64-absorb window (``fixed_k`` 100 %, ``fixed_v`` 99.2 %, pre-repair max
         # ``orth_err_k`` at the 1e-3 threshold), and under ``gist_dtype=bfloat16`` the
@@ -1750,9 +1752,10 @@ class BugStreamingCache(Cache):
         Storage rank, tail-retention snapshots and accounting are unchanged.
     orth_fix_tol, orth_abort_tol, qr_every, diag_every:
         Orthonormality guard (CODE_AUDIT Part A §Q4). Each absorb measures
-        ``‖UᵀU - I‖`` on both bases: above ``orth_fix_tol`` (default 1e-3, above the ~7e-4
-        a benign fp32 stream reaches over 1400 adversarial steps -- but NOT above what a
-        bf16 model dtype or ``gist_dtype`` reaches, where it fires routinely) it
+        ``‖UᵀU - I‖`` on both bases: above ``orth_fix_tol`` (default 1e-3, above the 6e-5
+        the fp32 r64 golden reaches -- but NOT above what a bf16 model dtype or
+        ``gist_dtype`` reaches, where it fires routinely, nor what the bare step reaches
+        once it runs away on an adversarial stream, D-019) it
         re-orthonormalizes the basis in place, carrying
         coordinates and the quantized tier; if the repaired basis is STILL above
         ``orth_abort_tol`` (default 1e-1, and never below ``orth_fix_tol``) it raises

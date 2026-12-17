@@ -2,15 +2,28 @@
 
 The audit's synthetic ratchet stream: n=512, cap=256, block 16, a rank-40 signal + 4
 massive-activation channels x1e3 + 1e-2 noise, bf16-rounded with an fp32 core (the pod
-path). Both directions are pinned here:
+path). Pinned here:
 
 * the **pre-Week-7** form of the augmented step -- plain residual QR, no
   re-orthogonalization and no rank-revealing residual admission -- ratchets
   ``‖UᵀU - I‖`` past 1 within ten steps on that stream (measured max 4.5e+01 at 50 steps,
   seeds 0-2);
-* the **shipped** step holds at roundoff (measured max 1.1e-04 at 50 steps, 2.4e-04 at
-  200, 6.9e-04 at 1400, seeds 0-2), i.e. below the ``orth_fix_tol=1e-3`` default, so the
-  guard never fires on it.
+* the **shipped** step runs away too, later, on every platform: it amplifies a loss of
+  orthonormality instead of damping it, and only the onset depends on the BLAS (D-019;
+  docs/plan/reports/ci-linux-failures-diagnosis.md). Bare step, seeds 0-2:
+
+  - Mac (M1 Pro, Accelerate): max 2.4e-04 over 200 blocks. On the 3000-block stream (the
+    stream depends on its length) it first exceeds 1e-3 at blocks 2006 / 1654 / 1824 and
+    then passes 10.
+  - x86 Linux, MKL (AMD EPYC 9V74, Intel Xeon 8573C; every thread / MKL / ATen setting
+    tried): seeds 0 and 1 first exceed 1e-3 at blocks 107-138 and reach 36-64 within 200
+    blocks. Seed 2 stays at 3-6e-04 within 200 blocks, except on Intel at default
+    settings, where it reaches 8.2e-02 from block 184.
+  - The test's own start, one basis column stretched to 2e-3 (just above
+    ``orth_fix_tol``), passes 1 within two blocks on the Mac on all three seeds.
+
+  The guard (re-orthonormalize above ``orth_fix_tol=1e-3``) catches it. On the Mac's own
+  runaway (seed 1, 2400-block stream) it fires once, at 1.01e-03, and leaves 1.8e-05.
 
 The divergence CODE_AUDIT.md:172 records was observed through the *production layer*
 (bf16 storage, RoPE round trip, real spectra: 6e-4 at 8K -> 35.1 at 36K), which is why
@@ -129,20 +142,35 @@ def _pre_w7_step(
     return torch.cat([u, q], dim=1) @ u_loc[:, :keep], torch.diag(sigma[:keep])
 
 
-def _max_orth_error(
+def _orth_trace(
     step: Callable[[Tensor | None, Tensor | None, Tensor, int], tuple[Tensor, ...]],
     m: Tensor,
     cap: int = 256,
     block: int = 16,
-) -> float:
+    *,
+    stretch_at: int | None = None,
+    fix_tol: float | None = None,
+) -> tuple[list[float], list[float]]:
+    """``‖UᵀU - I‖`` of the basis after each block, as the step returned it, and the error
+    left after each repair. With ``fix_tol`` set, the cache guard's rule follows each
+    measurement (``_guard_orthonormality``: not at or below ``fix_tol`` -> re-orthonormalize).
+    ``stretch_at`` stretches basis column 0 by 0.1 % after that block: ``‖UᵀU - I‖`` = 2e-3,
+    just above the default ``orth_fix_tol``, on every platform."""
     u: Tensor | None = None
     b: Tensor | None = None
-    worst = 0.0
-    for start in range(0, m.shape[1], block):
+    errs: list[float] = []
+    repaired: list[float] = []
+    for i, start in enumerate(range(0, m.shape[1], block)):
         out = step(u, b, m[:, start : start + block], cap)
         u, b = out[0], out[1]
-        worst = max(worst, orth_error(u))
-    return worst
+        if i == stretch_at:
+            u = u.clone()
+            u[:, 0] *= 1.001
+        errs.append(orth_error(u))
+        if fix_tol is not None and not (errs[-1] <= fix_tol):
+            u, _, b, _ = reorthonormalize(u, u.new_zeros(u.shape[1], 0), b)
+            repaired.append(orth_error(u))
+    return errs, repaired
 
 
 def _decode_steps(model: LlamaForCausalLM, cache: BugStreamingCache, n: int) -> None:
@@ -157,11 +185,26 @@ def _decode_steps(model: LlamaForCausalLM, cache: BugStreamingCache, n: int) -> 
 
 
 def test_pre_w7_augmentation_ratchets_past_one() -> None:
-    assert _max_orth_error(_pre_w7_step, ratchet_stream(t=50 * 16)) > 1.0
+    assert max(_orth_trace(_pre_w7_step, ratchet_stream(t=50 * 16))[0]) > 1.0
 
 
-def test_shipped_step_stays_below_fix_tol() -> None:
-    assert _max_orth_error(isvd_step, ratchet_stream(t=200 * 16)) < 1e-3
+def test_shipped_step_runs_away_and_the_guard_catches_it() -> None:
+    """D-019: what holds on every platform. When the runaway starts depends on the BLAS
+    (module docstring), so the test starts it itself: one basis just above
+    ``orth_fix_tol``."""
+    m = ratchet_stream(t=200 * 16)
+    bare, _ = _orth_trace(isvd_step, m[:, : 20 * 16], stretch_at=0)
+    assert bare[0] == pytest.approx(2e-3, rel=0.01)
+    # The bare step has no orthonormality floor: it amplifies the loss (past 1 within two
+    # blocks on the Mac). If this fails, the step now holds orthonormality by itself:
+    # record that in DECISIONS.md and re-tighten this tripwire.
+    assert max(bare) > 1.0
+    guarded, repaired = _orth_trace(isvd_step, m, stretch_at=0, fix_tol=1e-3)
+    assert repaired  # the guard fired
+    # Every repair restores the basis well below the threshold (r=256: ~r x eps ~ 3e-5),
+    # and the basis never reaches ``orth_abort_tol``'s default before a repair: caught.
+    assert max(repaired) < 1e-4
+    assert max(guarded) < 1e-1
 
 
 def test_guard_restores_after_injection() -> None:

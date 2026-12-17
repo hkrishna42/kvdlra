@@ -788,11 +788,27 @@ def _expected_cells(pod: PodCfg) -> dict[tuple[str, str, str, int], tuple[int, s
     return expect
 
 
-def _cell_fails(pod: PodCfg, trials: list[TrialRecord]) -> list[str]:
+# D-022, the owner's "Mark it known-partial": pods whose harvest DECISIONS records as
+# partial. Only their SHORT cells are exempt, and `check` prints them as PARTIAL with the
+# reason rather than hiding them; every other rule still fails these pods, and a short
+# cell still fails every other pod.
+KNOWN_PARTIAL = {
+    "gate1_preflight": (
+        "harvest 97/240 after the Mac slept (D-011 addendum 10); its compressed arms are"
+        " superseded by gate1_preflight_rerun"
+    ),
+}
+
+
+def _cell_fails(
+    pod: PodCfg, trials: list[TrialRecord], short: list[str] | None = None
+) -> list[str]:
     """Every configured cell holds exactly `n_trials x len(seeds)` records, errors
     counted. Checking only the cells PRESENT is how a pod that produced nothing, or one
     arm of three, used to pass -- so the expected set comes from the config, not from
-    the records, and a cell with no rows fails like a short one."""
+    the records, and a cell with no rows fails like a short one. A known-partial pod
+    passes ``short``: its short cells go there instead; an over-full or unknown cell
+    still fails."""
     expect = _expected_cells(pod)
     counts = Counter((r["arm"], str(r.get("generator")), r["task"], r["ctx"]) for r in trials)
     fails = []
@@ -804,12 +820,14 @@ def _cell_fails(pod: PodCfg, trials: list[TrialRecord]) -> list[str]:
                 f"cells: {arm} {gen}/{task} ctx={ctx} is no cell of any task in {pod.name}"
             )
         elif n == 0:
-            fails.append(f"cells: {arm} {gen}/{task} ctx={ctx} has 0 of {want[0]} records")
+            msg = f"cells: {arm} {gen}/{task} ctx={ctx} has 0 of {want[0]} records"
+            (fails if short is None else short).append(msg)
         elif n != want[0]:
-            fails.append(
+            msg = (
                 f"cells: {arm} {gen}/{task} ctx={ctx} has n={n}, expected {want[0]}"
                 f" ({want[1]}: n_trials x seeds)"
             )
+            (fails if short is None or n > want[0] else short).append(msg)
     return fails
 
 
@@ -1014,8 +1032,9 @@ def check(d: Path, log: Path | None = None) -> int:
     n_diag_skipped = int(m.get("diag_skipped") or 0)
     if n_diag_skipped:
         fails.append(f"diag: {n_diag_skipped} [diag] line(s) were unparseable")
+    partial: list[str] | None = [] if name in KNOWN_PARTIAL else None
     if trials or not m.get("dry_run"):  # a dry run has no records to count
-        fails += _cell_fails(pod, trials)
+        fails += _cell_fails(pod, trials, partial)
         fails += _ppl_fails(pod, d)
         fails += _pplw_fails(pod, d)
         fails += _latency_fails(pod, d)
@@ -1023,9 +1042,13 @@ def check(d: Path, log: Path | None = None) -> int:
         fails += _pre_run_fails(pod, m, d)
     fails += _env_fails(d)
 
+    for p in partial or []:
+        print(f"PARTIAL {p}")
     for f in fails:
         print(f"CHECK FAIL {f}")
-    if not fails:
+    if not fails and partial:
+        print(f"{d}: PARTIAL ({len(trials)} trials; known-partial, D-022: {KNOWN_PARTIAL[name]})")
+    elif not fails:
         print(f"{d}: OK ({len(trials)} trials, {n_err} errors)")
     return 1 if fails else 0
 

@@ -28,6 +28,11 @@
     "kv_heads": 8,
     "layers": 2
   },
+  "platform": {
+    "blas": "accelerate",
+    "machine": "arm64",
+    "system": "Darwin"
+  },
   "stream": {
     "chunk": 512,
     "model_seed": 0,

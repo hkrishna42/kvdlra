@@ -194,3 +194,48 @@
 - `note/gate1-negative-result` @ 5858528 merged `--no-ff` into main on the owner's word "Merge into main" (db4423d; main had not moved since 52fb4e9, so the merged tree is the tested tree). Green on the branch tip and on merged main: **make test 688 passed / 9 skipped** (gpu or gitignored dumps; forbidden-words test included), `make tables` diff-clean vs paper-v1, `make gate1` / `table4` / `filler` regenerate with no diff. A checkout with no repo-root `.venv` gives 1 failure (`test_the_watchdog_harvests_under_the_venv_and_expires_at_the_pods_bar` expects watchdog.sh's `PY=` to resolve to `.venv/bin/python`); environmental, it passes with a venv present.
 - The note: `paper/note/main.tex` (~2,800 words), "An fp32-Stored Low-Rank Gist Did Not Earn Its Bytes: A Pre-Registered, Byte-Matched Test in a Streaming Hybrid KV Cache" — F1 (no-gist ≥ gist at matched stored bytes, two families, every retrieval cell and perplexity), F2 (tracking beat freezing only on Qwen perplexity), F3 (cycled filler flatters the gist), F4 (the guard removes 98.4 % of the Qwen r256 loss); the pre-registered verdict stated as UNDECIDED. Revised twice after a number-by-number audit (3 Critical, 7 Important, all fixed) and a blind referee. Not built to PDF (no TeX engine on this machine); nothing published, tagged or pushed.
 - **Open, each on the owner's word:** push main; a TeX engine (a download) to build the PDF; the optional paid bf16 byte-matched run (needs a prereg first); deleting the note worktree's ~815 MB `.venv` (the hook-fetch incident in the lane-start entry). The branch and its worktree are kept.
+
+## 2026-12-13 — CI Linux failures diagnosed; BLOCKED on the owner (nothing changed)
+- The three tests CI fails on `main` (and only on Linux) are diagnosed in `docs/plan/reports/ci-linux-failures-diagnosis.md`. The evidence comes from the diagnostic branch `diag/linux-numerics` (never to be merged; runs 49071596634, 49072139457; AMD EPYC 9V74 + Intel Xeon 8573C runners). None is a regression: each failed in the first CI run that contained it.
+- `test_shipped_step_stays_below_fix_tol`: **real**. The bare isvd step loses orthonormality on every platform. On the Mac `‖UᵀU−I‖` runs past 10 at blocks 1654–2006 on all three seeds. On x86 it starts at blocks 107–184 and reaches 36–64 under every thread/MKL/ATen setting tried. The SVD factors stay orthonormal; the leak is `_augment`'s projection with a U that is not orthonormal. The cache guard catches it, but the "guard never fires" claim fails.
+- `test_r64_cpu_bit_identity`: **platform numerics**. The golden is Mac-bound. Linux checksums are deterministic per CPU model and setting (hh_seeded 3/8/12/15), and the guard never fires there.
+- `test_bf16_calibration_of_the_near_tie_margin`: **platform numerics + pre-registration**. ρ̂ is 2.16–2.43 under x86 MKL against the frozen 1.9845, giving κ = 16. MKL_CBWR=COMPATIBLE reproduces 1.9845 exactly. κ was not changed; prereg/kernel_smoke.md:869-871 already asks for a re-read when the CPU stack changes.
+- **Owner decisions:** fix the step or re-scope the tripwire; which platform(s) the golden binds to; whether the Linux κ reading triggers A2.3's revision branch. Each goes to DECISIONS.md. Follow-ups: `ci.yml`'s `uv run` swaps in the CUDA torch build (gitignored uv.lock), and the pre-commit mypy hook again fetched about 80 MB of wheels into a fresh worktree `.venv`. That venv was removed; later commits used `UV_NO_SYNC=1`.
+
+## 2026-12-17 — orthonormality tripwire re-scoped on the owner's word (D-019); tests 1 and 2 still open
+- `tests/test_orth_guard.py::test_shipped_step_stays_below_fix_tol` is replaced by `test_shipped_step_runs_away_and_the_guard_catches_it`. It asserts the bare step's runaway from a basis stretched to 2e-3 (past 1), and that the guard's rule catches it on the 200-block ratchet stream: it fires, each repair leaves < 1e-4, and nothing reaches 1e-1. The per-platform onset horizons are measurements in the module docstring.
+- The "guard never fires on the shipped step" claim is withdrawn in the test docstring and in two `bug_cache.py` comments. The tracker, the guard and the goldens are unchanged.
+- Verified on the Mac only, with a mutation check (a no-op repair fails; a self-orthonormalizing step fails). It has not been run on the Linux runners: the relayed instruction was no push.
+- Still open on the owner: the golden's platform binding (test 1) and the κ reading (test 2). CI stays red on those two.
+
+## 2026-12-17 — golden and κ bound to their frozen stack on the owner's word (D-020, D-021); BLOCKED on a CI trigger
+- Owner's words, relayed: "Bind both".
+- **Test 1 (golden), 59d7f93.** `tests/golden/bug_cache_r64_cpu.json` records `platform` (Darwin, arm64, accelerate); its checksums are untouched. `test_r64_cpu_bit_identity` compares only on that stack and skips elsewhere, naming D-020.
+- **Test 2 (κ), 4400138.** κ stays 8. CI's Pytest step exports `MKL_CBWR=COMPATIBLE`; D-021 squares this with the A2.3 re-read clause.
+- **Local** (Mac, `MKL_CBWR=COMPATIBLE` exported): `make test` 687 passed, 9 skipped, 1 failed. The failure is the known watchdog test that needs a repo-root `.venv`.
+- **Pushed:** `claude/ecstatic-knuth-158ba5`.
+- **Blocked:** `ci.yml` runs only on pushes to main/week7 or on a pull request, so pushing the branch started no run. A draft PR on this public repo needs the owner's own yes, and that has been asked.
+- **Side-effect check, once CI runs:** main's run 49070920220 at bfea4f9 (no `MKL_CBWR`) gave 3 failed, 685 passed, 9 skipped. The branch should give 0 failed, 687 passed, 10 skipped (the same 9 plus the golden's D-020 skip). Any other count means a test moved under the variable, and the lane stops and reports.
+
+## 2026-12-17 — CI on the branch: every test passes; red only at `make check` on `results/gate1_preflight`; BLOCKED on the owner (no change made)
+- Draft PR hkrishna42/kvdlra#5 (opened on the owner's "Open draft PR", only to run CI), run 50141489791 at 4c18faf.
+  - Ruff, mypy, Pytest, Tables and Figures are green.
+  - **Pytest: 687 passed, 10 skipped, 0 failed.**
+- **Side-effect check of `MKL_CBWR=COMPATIBLE`: passed.** Main's run 49070920220 at bfea4f9, without the variable, gave 3 failed, 685 passed, 9 skipped. The branch run's skips are the same 9 plus the golden's D-020 skip (Linux x86_64, MKL). Both runs collect 697 tests, so every other test passed in both.
+- The re-scoped orthonormality tripwire (D-019) and the κ calibration (D-021, κ = 8) pass on the Linux runner.
+- **Red at the last step, `make check`.** `results/gate1_preflight` fails `pod.py check` with 12 `CHECK FAIL cells` lines (cells with 0 or 1 of 12 records). This is the partial harvest D-011 addendum 10 recorded in September. `make check` exits at the first failing manifest, so CI checked nothing after it.
+  - Checked locally at 4c18faf, one by one: the other 10 pod manifests and all 74 paper-v1 manifests pass.
+  - Main never reached this step, because it failed at Pytest.
+- **Not merged.** The owner's "merge claude/ecstatic-knuth-158ba5 when green" does not apply while the run is red.
+- No change was made to the check, the Makefile or the pod; the owner is deciding how `gate1_preflight` is treated.
+
+## 2026-12-17 — CI lane DONE on the branch; merges into main on a green PR #5 run, on the owner's "merge claude/ecstatic-knuth-158ba5 when green"
+- All four owner decisions are implemented on `claude/ecstatic-knuth-158ba5`:
+  - D-019, orthonormality tripwire re-scoped: 241bcc0.
+  - D-020, golden bound to its stack: 59d7f93.
+  - D-021, κ stays 8 with `MKL_CBWR=COMPATIBLE` in CI's Pytest step: 4400138.
+  - D-022, `gate1_preflight` known-partial in `pod.py check`: the commit before this entry.
+- **Local** (Mac): `make test` 688 passed, 9 skipped, 1 failed. The failure is the watchdog test that needs a repo-root `.venv`. `make check` exits 0: 10 pods OK, `gate1_preflight` PARTIAL with its reason, 74 paper-v1 archives skipped.
+- **CI so far.** On PR #5's previous run (50141489791), every step but `make check` was green: 687 passed, 10 skipped, and the `MKL_CBWR` side-effect check was clean.
+- **Merge rule.** PR #5 is marked ready and merged with a merge commit only if the run on this tip is green on every step. Anything red is reported and nothing merges.
+- **After a merge.** Local `main` is fast-forwarded to the merge commit, and the CI result on main's new head goes to the orchestrator. `diag/linux-numerics` stays a diagnostic branch, never merged; deleting it is on the owner's word.

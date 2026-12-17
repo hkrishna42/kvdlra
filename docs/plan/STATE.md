@@ -201,3 +201,9 @@
 - `test_r64_cpu_bit_identity`: **platform numerics**. The golden is Mac-bound. Linux checksums are deterministic per CPU model and setting (hh_seeded 3/8/12/15), and the guard never fires there.
 - `test_bf16_calibration_of_the_near_tie_margin`: **platform numerics + pre-registration**. ρ̂ is 2.16–2.43 under x86 MKL against the frozen 1.9845, giving κ = 16. MKL_CBWR=COMPATIBLE reproduces 1.9845 exactly. κ was not changed; prereg/kernel_smoke.md:869-871 already asks for a re-read when the CPU stack changes.
 - **Owner decisions:** fix the step or re-scope the tripwire; which platform(s) the golden binds to; whether the Linux κ reading triggers A2.3's revision branch. Each goes to DECISIONS.md. Follow-ups: `ci.yml`'s `uv run` swaps in the CUDA torch build (gitignored uv.lock), and the pre-commit mypy hook again fetched about 80 MB of wheels into a fresh worktree `.venv`. That venv was removed; later commits used `UV_NO_SYNC=1`.
+
+## 2026-12-17 — orthonormality tripwire re-scoped on the owner's word (D-019); tests 1 and 2 still open
+- `tests/test_orth_guard.py::test_shipped_step_stays_below_fix_tol` is replaced by `test_shipped_step_runs_away_and_the_guard_catches_it`. It asserts the bare step's runaway from a basis stretched to 2e-3 (past 1), and that the guard's rule catches it on the 200-block ratchet stream: it fires, each repair leaves < 1e-4, and nothing reaches 1e-1. The per-platform onset horizons are measurements in the module docstring.
+- The "guard never fires on the shipped step" claim is withdrawn in the test docstring and in two `bug_cache.py` comments. The tracker, the guard and the goldens are unchanged.
+- Verified on the Mac only, with a mutation check (a no-op repair fails; a self-orthonormalizing step fails). It has not been run on the Linux runners: the relayed instruction was no push.
+- Still open on the owner: the golden's platform binding (test 1) and the κ reading (test 2). CI stays red on those two.

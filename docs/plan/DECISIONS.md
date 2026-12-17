@@ -300,3 +300,23 @@
 - The panel (R5) established that **Stage 2 cannot convert the UNDECIDED verdict**: Stage 1 separated 0 of 2 families (frozen at §4), so A/B (needs ≥ 2) is unreachable even with a fully-separated Mistral, and C is blocked by decided Qwen Stage-1 facts Mistral cannot undo. Mistral could only corroborate the tracker-null descriptively. The owner chose **abort** — conserve the ~$60 credit; the tracker-null already holds on two families, one architecturally distinct (Qwen's 512-wide KV vs Llama/Mistral's 1024-wide).
 - Instance **52423502** destroyed (`echo y | vastai destroy instance`) ~40 min after launch; ≈ **$0.57** billed (credit $60.40 → **$59.83**). Watchdog (pid 43649) + its `caffeinate` killed; nothing left billing. The launch's committed results dir (`results/gate1_v2_stage2_mistral/`, launch manifest only, no harvest) is removed; `configs/pods/gate1_v2_stage2_mistral.yaml` and prereg Amendment 3 are **kept** — a future credit top-up could revive the third-family corroboration, which is prereg-compliant (§9's "not-C → Stage 2") though not verdict-relevant.
 - **Gate-1 outcome stands: UNDECIDED (panel-confirmed); the substantive science is a tracker-null.** No further Stage-2 pod runs without an owner decision + a top-up.
+
+## 2026-12-17 (owner, relayed by the orchestrating session)
+
+### D-019 — the orthonormality tripwire is re-scoped: the bare isvd step runs away on every platform, and the guard catches it
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17): "Go with the recommendations: re-scope the tripwire". This is option (ii) of the CI diagnosis.
+- **Finding.** `tests/test_orth_guard.py::test_shipped_step_stays_below_fix_tol` asserted that the bare `isvd_step` keeps `‖UᵀU − I‖_F < 1e-3` over 200 blocks of the ratchet stream, so "the guard never fires" on it. That claim holds only on the Mac and only up to about block 1650. The step has no orthonormality floor on any platform.
+  - `_augment` projects with a U that is no longer orthonormal, so admitted directions keep a component in span(U), and `[U | q] @ u_loc` folds it back into the error. The SVD factors stay orthonormal and no fallback fires.
+  - On the Mac (Accelerate), on the 3000-block stream, the error first exceeds 1e-3 at blocks 2006 / 1654 / 1824 (seeds 0–2) and then passes 10.
+  - Under x86 Linux MKL (AMD EPYC 9V74, Intel Xeon 8573C, every thread/MKL/ATen setting tried) it exceeds 1e-3 at blocks 107–184 and reaches 36–64 within 200 blocks.
+  - A basis stretched to 2e-3 passes 1 within two blocks on the Mac.
+  - The production guard (`orth_fix_tol=1e-3`) repairs it. On the Mac's own runaway (seed 1, 2400-block stream) it fires once, at 1.01e-3, and leaves 1.8e-5.
+- **Decision.** The step is not changed. Its numerics, the r64 golden and every committed result stand. The tripwire and the guard are kept. The test becomes `test_shipped_step_runs_away_and_the_guard_catches_it` and asserts only what holds on every platform:
+  - (a) from one basis column stretched to `‖UᵀU − I‖` = 2e-3 (just above `orth_fix_tol`), the bare step passes 1 within 20 blocks;
+  - (b) under the guard's rule (re-orthonormalize when not at or below 1e-3) on the same 200 blocks, the guard fires, every repair leaves < 1e-4, and no pre-repair error reaches 1e-1 (`orth_abort_tol`'s default).
+- **What moves out of the assertion.** The per-platform onset horizons go into the module docstring as measurements, not assertions. The "guard never fires" sentence is withdrawn there and in the two `bug_cache.py` comments that repeated it.
+- **Mutation check (Mac).** The new test fails if the repair is a no-op (at `max(repaired) < 1e-4`). It also fails if the step re-orthonormalizes its own output (at `max(bare) > 1.0`).
+- **What this means for runs.** Every arm in `configs/arms/` runs the guard at its default except the two Table-4 controls `isvd_r{128,256}_noguard` (`orth_fix_tol: null`). Those controls are the unguarded measurement by design. The bare tracker outside the cache, or `orth_fix_tol=None`, is not orthonormality-safe on an adversarial stream.
+- **Re-tighten trigger.** If the step is later made to hold orthonormality by itself (option (i)), assertion (a) fails by design. That change needs its own DECISIONS entry, a golden regeneration, and a tightened tripwire.
+- **Still open, not decided here:** `test_r64_cpu_bit_identity` (which platform the golden binds to) and `test_bf16_calibration_of_the_near_tie_margin` (κ, prereg/kernel_smoke.md A2.3). Both still fail on Linux.
+- **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `tests/test_orth_guard.py`.

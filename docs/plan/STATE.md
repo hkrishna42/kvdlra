@@ -207,3 +207,12 @@
 - The "guard never fires on the shipped step" claim is withdrawn in the test docstring and in two `bug_cache.py` comments. The tracker, the guard and the goldens are unchanged.
 - Verified on the Mac only, with a mutation check (a no-op repair fails; a self-orthonormalizing step fails). It has not been run on the Linux runners: the relayed instruction was no push.
 - Still open on the owner: the golden's platform binding (test 1) and the κ reading (test 2). CI stays red on those two.
+
+## 2026-12-17 — golden and κ bound to their frozen stack on the owner's word (D-020, D-021); BLOCKED on a CI trigger
+- Owner's words, relayed: "Bind both".
+- **Test 1 (golden), 59d7f93.** `tests/golden/bug_cache_r64_cpu.json` records `platform` (Darwin, arm64, accelerate); its checksums are untouched. `test_r64_cpu_bit_identity` compares only on that stack and skips elsewhere, naming D-020.
+- **Test 2 (κ), 4400138.** κ stays 8. CI's Pytest step exports `MKL_CBWR=COMPATIBLE`; D-021 squares this with the A2.3 re-read clause.
+- **Local** (Mac, `MKL_CBWR=COMPATIBLE` exported): `make test` 687 passed, 9 skipped, 1 failed. The failure is the known watchdog test that needs a repo-root `.venv`.
+- **Pushed:** `claude/ecstatic-knuth-158ba5`.
+- **Blocked:** `ci.yml` runs only on pushes to main/week7 or on a pull request, so pushing the branch started no run. A draft PR on this public repo needs the owner's own yes, and that has been asked.
+- **Side-effect check, once CI runs:** main's run 49070920220 at bfea4f9 (no `MKL_CBWR`) gave 3 failed, 685 passed, 9 skipped. The branch should give 0 failed, 687 passed, 10 skipped (the same 9 plus the golden's D-020 skip). Any other count means a test moved under the variable, and the lane stops and reports.

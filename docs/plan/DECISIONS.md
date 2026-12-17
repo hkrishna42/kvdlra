@@ -320,3 +320,16 @@
 - **Re-tighten trigger.** If the step is later made to hold orthonormality by itself (option (i)), assertion (a) fails by design. That change needs its own DECISIONS entry, a golden regeneration, and a tightened tripwire.
 - **Still open, not decided here:** `test_r64_cpu_bit_identity` (which platform the golden binds to) and `test_bf16_calibration_of_the_near_tie_margin` (κ, prereg/kernel_smoke.md A2.3). Both still fail on Linux.
 - **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `tests/test_orth_guard.py`.
+
+### D-020 — the r64 golden is bound to the stack it was frozen on (Darwin arm64, Accelerate)
+- **Owner's words** (relayed by the orchestrating session on 2026-12-17, answering "Bind the golden and κ tests to the stack they were frozen on?"): "Bind both".
+- **Finding.** `tests/test_golden_cache.py::test_r64_cpu_bit_identity` compares checksums of the reconstructed middle at `abs=1e-6` against `tests/golden/bug_cache_r64_cpu.json`, which was generated on the owner's Mac. The golden recorded `"device": "cpu"` but not the architecture or the BLAS.
+  - On x86 Linux MKL, platform roundoff flips discrete exact-tier picks. `hh_seeded` comes out 3, 8, 12 or 15 against the golden's 8, depending on the CPU and setting, and the checksums move by about 0.05 %. No Linux setting reproduces the Mac golden.
+  - This is not the orthonormality runaway. The cache guard never fires in this run on any platform (max `orth_err` 5.9–6.8e-5 on Linux, 6.0e-5 on the Mac).
+- **Decision.** The golden is bound to the stack it was frozen on.
+  - The JSON gains a `platform` record, `{"system": "Darwin", "machine": "arm64", "blas": "accelerate"}`, where `blas` is torch's `BLAS_INFO`. The Mac reproduces the golden today under exactly this stack.
+  - `_golden()` writes the same record on any regeneration.
+  - `test_r64_cpu_bit_identity` compares only when the running stack equals the record. Elsewhere it skips with a reason that names D-020 and both stacks.
+  - The checksums, config, stream and `git_sha` are not regenerated or edited; the only change to the file is the added `platform` key.
+- **Consequence.** The bit-identity tripwire guards source moves on the Mac, where the cleanup ran. On the Linux runner it is a recorded skip, not a check. A Linux golden would need its own DECISIONS entry. The diagnosis shows the fully pinned setting (1 thread + `ATEN_CPU_CAPABILITY=default` + `MKL_CBWR=COMPATIBLE`) gives identical checksums on AMD and Intel, so a Linux golden is possible.
+- **Evidence:** `docs/plan/reports/ci-linux-failures-diagnosis.md` (Test 1; diagnostic runs 49071596634, 49072139457 on branch `diag/linux-numerics`); `tests/test_golden_cache.py`.

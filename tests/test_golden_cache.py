@@ -4,6 +4,11 @@ The golden was generated at paper-v1-archive (ee8c0ab) on CPU; every source move
 leave it unchanged. Regenerate ONLY with ``python tests/test_golden_cache.py --regen``
 and a DECISIONS.md entry.
 
+The golden is bound to the numeric stack it was frozen on, which it records as
+``platform`` (D-020): the owner's Mac, Darwin arm64 with torch's Accelerate BLAS. Elsewhere
+roundoff flips discrete exact-tier picks (x86 MKL: ``hh_seeded`` 3 to 15 against 8), so the
+comparison runs only on that stack and skips, naming D-020, everywhere else.
+
 The run mirrors the pods' ``bugSseed-r64-h256`` arm (``configs/arms/isvd_r64_h256_seed``:
 rank 64, hh_budget 256, hh_neighbor 1, warmup seed) on a hermetic tiny Llama, through the
 production prefill helper (``frontier._prefill_chunked``) so the archived path is
@@ -19,6 +24,8 @@ golden fails loudly if a refactor drops the seed rather than silently drifting.
 from __future__ import annotations
 
 import json
+import platform
+import re
 from pathlib import Path
 
 import pytest
@@ -102,11 +109,22 @@ def _run() -> dict[str, float]:
     return out
 
 
+def _stack() -> dict[str, str]:
+    """The numeric stack this process runs on: OS, CPU architecture and torch's BLAS."""
+    blas = re.search(r"BLAS_INFO=(\w+)", torch.__config__.show())
+    return {
+        "system": platform.system(),
+        "machine": platform.machine(),
+        "blas": blas.group(1) if blas else "unknown",
+    }
+
+
 def _golden() -> dict[str, object]:
     """The frozen record: what was run (``config``) and what came out (``checksums``)."""
     return {
         "git_sha": "ee8c0ab",
         "device": "cpu",
+        "platform": _stack(),
         "model": {"arch": "LlamaForCausalLM", "layers": 2, "kv_heads": H, "head_dim": D},
         "stream": {"tokens": T, "chunk": CHUNK, "model_seed": MODEL_SEED, "seed": STREAM_SEED},
         "config": CONFIG,
@@ -116,8 +134,11 @@ def _golden() -> dict[str, object]:
 
 def test_r64_cpu_bit_identity() -> None:
     """The checksums of the reconstructed middle, summed over both layers."""
+    golden = json.loads(GOLDEN.read_text())
+    if _stack() != golden["platform"]:
+        pytest.skip(f"D-020: the golden is bound to {golden['platform']}; this is {_stack()}")
     got = _run()
-    want = json.loads(GOLDEN.read_text())["checksums"]
+    want = golden["checksums"]
     assert set(got) == set(want)
     for k, v in want.items():
         assert got[k] == pytest.approx(v, rel=0, abs=1e-6), k

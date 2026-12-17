@@ -228,3 +228,14 @@
   - Main never reached this step, because it failed at Pytest.
 - **Not merged.** The owner's "merge claude/ecstatic-knuth-158ba5 when green" does not apply while the run is red.
 - No change was made to the check, the Makefile or the pod; the owner is deciding how `gate1_preflight` is treated.
+
+## 2026-12-17 — CI lane DONE on the branch; merges into main on a green PR #5 run, on the owner's "merge claude/ecstatic-knuth-158ba5 when green"
+- All four owner decisions are implemented on `claude/ecstatic-knuth-158ba5`:
+  - D-019, orthonormality tripwire re-scoped: 241bcc0.
+  - D-020, golden bound to its stack: 59d7f93.
+  - D-021, κ stays 8 with `MKL_CBWR=COMPATIBLE` in CI's Pytest step: 4400138.
+  - D-022, `gate1_preflight` known-partial in `pod.py check`: the commit before this entry.
+- **Local** (Mac): `make test` 688 passed, 9 skipped, 1 failed. The failure is the watchdog test that needs a repo-root `.venv`. `make check` exits 0: 10 pods OK, `gate1_preflight` PARTIAL with its reason, 74 paper-v1 archives skipped.
+- **CI so far.** On PR #5's previous run (50141489791), every step but `make check` was green: 687 passed, 10 skipped, and the `MKL_CBWR` side-effect check was clean.
+- **Merge rule.** PR #5 is marked ready and merged with a merge commit only if the run on this tip is green on every step. Anything red is reported and nothing merges.
+- **After a merge.** Local `main` is fast-forwarded to the merge commit, and the CI result on main's new head goes to the orchestrator. `diag/linux-numerics` stays a diagnostic branch, never merged; deleting it is on the owner's word.
